@@ -222,6 +222,126 @@ fn range_grid(range: &Range, dead: &[Card]) -> Vec<f64> {
         .collect()
 }
 
+/// Effective remaining combos in `range` (normalized against the likeliest
+/// combo) alongside total unblocked combos.
+fn range_combos(range: &Range, dead: &[Card]) -> (u32, u32) {
+    let (mut sum, mut top, mut total) = (0.0f64, 0.0f64, 0u32);
+    for (i, &weight) in range.weights().iter().enumerate() {
+        let hole = combo(i);
+        if dead.iter().any(|d| hole.contains(d)) {
+            continue;
+        }
+        total += 1;
+        sum += weight;
+        top = top.max(weight);
+    }
+    let effective = if top > 0.0 {
+        (sum / top).round() as u32
+    } else {
+        0
+    };
+    (effective.min(total), total)
+}
+
+/// How the bot responds (fold / call / raise) to `Action::RaiseTo(amount)`
+/// across each of the 169 starting hands, weighted by its current `range`.
+fn response_grid(
+    state: &HandState,
+    bot: &dyn Bot,
+    range: &Range,
+    amount: u32,
+    dead: &[Card],
+) -> Option<Value> {
+    let mut after = state.clone();
+    after.apply(Action::RaiseTo(amount)).ok()?;
+    let strengths = Strengths::new(after.board());
+    let mut cell = [[0.0f64; 3]; 169];
+    let mut cell_w = [0.0f64; 169];
+    let mut tot = [0.0f64; 3];
+    let mut tot_w = 0.0f64;
+    for (i, &weight) in range.weights().iter().enumerate() {
+        let hole = combo(i);
+        if weight <= 0.0 || dead.iter().any(|d| hole.contains(d)) {
+            continue;
+        }
+        let mix = bot.tendencies(&after, hole, &strengths);
+        let (row, col) = grid_cell(hole);
+        let idx = row * 13 + col;
+        cell[idx][0] += weight * mix.fold;
+        cell[idx][1] += weight * mix.passive;
+        cell[idx][2] += weight * mix.aggressive;
+        cell_w[idx] += weight;
+        tot[0] += weight * mix.fold;
+        tot[1] += weight * mix.passive;
+        tot[2] += weight * mix.aggressive;
+        tot_w += weight;
+    }
+    let round2 = |x: f64| (x * 100.0).round() / 100.0;
+    let cells: Vec<[f64; 3]> = (0..169)
+        .map(|i| {
+            let w = cell_w[i];
+            if w > 0.0 {
+                [
+                    round2(cell[i][0] / w),
+                    round2(cell[i][1] / w),
+                    round2(cell[i][2] / w),
+                ]
+            } else {
+                [0.0, 0.0, 0.0]
+            }
+        })
+        .collect();
+    let norm = if tot_w > 0.0 { tot_w } else { 1.0 };
+    Some(json!({
+        "amount": amount,
+        "fold": round2(tot[0] / norm),
+        "call": round2(tot[1] / norm),
+        "raise": round2(tot[2] / norm),
+        "cells": cells,
+    }))
+}
+
+fn action_meta(action: Action) -> (&'static str, Option<u32>) {
+    match action {
+        Action::Fold => ("fold", None),
+        Action::Check => ("check", None),
+        Action::Call => ("call", None),
+        Action::RaiseTo(amount) => ("raise", Some(amount)),
+    }
+}
+
+/// Priced options for a spot, sorted best first.
+fn priced_rows(spot: &Spot, chosen: Option<Action>) -> Vec<Value> {
+    let pot = spot.pot.max(1) as f64;
+    let ranked = spot.ranked(chosen);
+    let (best, top) = ranked.first().map_or((None, 0.0), |r| (Some(r.0), r.1));
+    ranked
+        .iter()
+        .map(|&(action, ev)| {
+            let (action_key, amount) = action_meta(action);
+            let mut row = json!({
+                "name": capitalise(&spot.phrase(action)),
+                "action_key": action_key,
+                "amount": amount,
+                "ev": ev / pot,
+                "gap": (ev - top) / pot,
+                // Each option against the best: what you learn from is the
+                // gap, not the total, which can run to several pots.
+                "gap_text": (Some(action) != best).then(|| fmt_pot(ev - top, spot.pot)),
+                "chosen": chosen == Some(action),
+                "best": Some(action) == best,
+            });
+            if let Action::RaiseTo(a) = action
+                && let Some(r) = spot.response(a)
+            {
+                row["folds"] = json!(r.fold);
+                row["equity_called"] = json!(r.equity_called);
+            }
+            row
+        })
+        .collect()
+}
+
 /// A reviewed decision for the page: the verdict, every priced option and
 /// the facts that decided it.
 fn review_json(review: &Review, detail: &str, run: u32) -> Value {
@@ -229,29 +349,8 @@ fn review_json(review: &Review, detail: &str, run: u32) -> Value {
     // The coach measures in pots, not big blinds: values, costs and sizes
     // are all shares of the pot in front of the player.
     let pot = spot.pot.max(1) as f64;
-    let ranked = spot.ranked(Some(review.action));
-    let (best, top) = ranked.first().map_or((None, 0.0), |r| (Some(r.0), r.1));
-    let rows: Vec<Value> = ranked
-        .iter()
-        .map(|&(action, ev)| {
-            let mut row = json!({
-                "name": capitalise(&spot.phrase(action)),
-                "ev": ev / pot,
-                // Each option against the best: what you learn from is the
-                // gap, not the total, which can run to several pots.
-                "gap_text": (Some(action) != best).then(|| fmt_pot(ev - top, spot.pot)),
-                "chosen": action == review.action,
-                "best": Some(action) == best,
-            });
-            if let Action::RaiseTo(amount) = action
-                && let Some(r) = spot.response(amount)
-            {
-                row["folds"] = json!(r.fold);
-                row["equity_called"] = json!(r.equity_called);
-            }
-            row
-        })
-        .collect();
+    let rows = priced_rows(spot, Some(review.action));
+    let (action_key, amount) = action_meta(review.action);
     let priced = spot.ev(review.action).is_some();
     json!({
         "kind": "review",
@@ -259,10 +358,13 @@ fn review_json(review: &Review, detail: &str, run: u32) -> Value {
         "grade": grade_key(fb.grade),
         "label": fb.grade.label(),
         "loss": fb.loss / pot,
+        "loss_bb": fb.loss / spot.big_blind.max(1) as f64,
         "loss_text": format!("{} of the pot", fmt_share(fb.loss / pot)),
         "run": run,
         "street": spot.street.name(),
         "action": capitalise(&spot.phrase(review.action)),
+        "action_key": action_key,
+        "amount": amount,
         "headline": headline(spot),
         "equity": spot.equity,
         "against": if spot.read.is_some() { "its likely hands" } else { "a random hand" },
@@ -312,6 +414,11 @@ pub struct Table {
     reviews_shown: u32,
     /// The opponent's likely hands when the player last acted.
     last_grid: Option<Vec<f64>>,
+    /// Per-cell fold/call/raise response to the hero's last bet or raise.
+    last_response: Option<Value>,
+    /// Street-by-street range compression snapshots for the current hand:
+    /// (street, pot, from_combos, to_combos, total_unblocked).
+    funnel: Vec<(Street, u32, u32, u32, u32)>,
     guess: Option<usize>,
     guess_asked: Option<u64>,
     last_review: Option<Review>,
@@ -417,6 +524,20 @@ impl Table {
                     .map_err(|_| "unknown coach mode".to_string())?;
                 if self.mode != Mode::Teach {
                     self.skip_question();
+                }
+                self.dirty = true;
+                Ok(())
+            }
+            "guess" => {
+                let style = command["style"].as_str().unwrap_or_default();
+                if style.is_empty() {
+                    self.guess = None;
+                } else {
+                    let idx = STYLES
+                        .iter()
+                        .position(|s| s.name == style)
+                        .ok_or_else(|| format!("unknown style '{style}'"))?;
+                    self.guess = Some(idx);
                 }
                 self.dirty = true;
                 Ok(())
@@ -627,6 +748,7 @@ impl Table {
         });
         self.past = hands;
         self.game = Some(Game::Play(Box::new(session)));
+        self.sync_funnel();
         self.dirty = true;
 
         if resumed {
@@ -718,6 +840,7 @@ impl Table {
             index: 0,
             correct: 0,
         });
+        self.sync_funnel();
         Ok(())
     }
 
@@ -777,6 +900,31 @@ impl Table {
         self.quiz = None;
         self.asked.clear();
         self.last_grid = None;
+        self.last_response = None;
+        self.funnel.clear();
+        self.sync_funnel();
+    }
+
+    /// Updates the current hand's street-by-street range compression funnel.
+    fn sync_funnel(&mut self) {
+        let Some((combos, total)) = self.combos_now() else {
+            return;
+        };
+        let Some(state) = self.state() else {
+            return;
+        };
+        let street = state.street();
+        let pot = state.pot();
+        if let Some(last) = self.funnel.last_mut()
+            && last.0 == street
+        {
+            last.1 = pot;
+            last.3 = combos;
+            last.4 = total;
+        } else {
+            let from = self.funnel.last().map_or(total, |prev| prev.3.min(total));
+            self.funnel.push((street, pot, from, combos, total));
+        }
     }
 
     fn bot_act(&mut self) {
@@ -790,6 +938,7 @@ impl Table {
         let legal = before.legal().expect("the bot acts in a live hand");
         let action = session.bot_act();
         self.last_action = Some((BOT, describe("Bot", action, legal, &before)));
+        self.sync_funnel();
     }
 
     fn analyse(&self) -> Spot {
@@ -1002,6 +1151,24 @@ impl Table {
         self.skip_question();
         let coached = self.mode != Mode::Off;
         self.last_grid = self.grid_now();
+        self.last_response = match action {
+            Action::RaiseTo(amount) => {
+                let mut dead = before.hole(HERO).to_vec();
+                dead.extend_from_slice(before.board());
+                match self.game.as_ref().expect("a game is on") {
+                    Game::Play(session) => {
+                        response_grid(&before, session.bot(), session.range(), amount, &dead)
+                    }
+                    Game::Drill { spots, index, .. } => {
+                        let d = &spots[*index];
+                        by_name(&d.opponent, 0).and_then(|bot| {
+                            response_grid(&before, bot.as_ref(), &d.range, amount, &dead)
+                        })
+                    }
+                }
+            }
+            _ => None,
+        };
         let spot = self.spot.take();
         let review = match self.game.as_mut().expect("a game is on") {
             Game::Play(session) => session
@@ -1036,6 +1203,7 @@ impl Table {
             self.show_review(review);
         }
         self.last_review = review;
+        self.sync_funnel();
         Ok(())
     }
 
@@ -1235,6 +1403,17 @@ impl Table {
         Some(range_grid(range, &dead))
     }
 
+    fn combos_now(&self) -> Option<(u32, u32)> {
+        let state = self.state()?;
+        let mut dead = state.hole(HERO).to_vec();
+        dead.extend_from_slice(state.board());
+        let range = match self.game.as_ref()? {
+            Game::Play(session) => session.range(),
+            Game::Drill { spots, index, .. } => &spots[*index].range,
+        };
+        Some(range_combos(range, &dead))
+    }
+
     /// Builds the request for the language-model coach and adds the item its
     /// reply will fill. The page makes the call and reports back.
     fn chat_request(&mut self, kind: &str, text: &str) -> Result<Value, String> {
@@ -1366,6 +1545,13 @@ impl Table {
                 "text": text,
             })),
             "log": narrate(state, HERO),
+            "funnel": self.funnel.iter().map(|&(street, pot, from, to, total)| json!({
+                "street": street.name(),
+                "pot": pot,
+                "from": from,
+                "to": to,
+                "total": total,
+            })).collect::<Vec<_>>(),
         });
 
         let legal = state.legal().filter(|_| hero_turn).map(|legal| {
@@ -1423,6 +1609,7 @@ impl Table {
                 "against": if spot.read.is_some() { "its likely hands" } else { "a random hand" },
                 "outs": spot.outs,
                 "best": best,
+                "rows": priced_rows(spot, None),
                 "read": spot.read.map(|r| json!({
                     "strong": r.strong, "medium": r.medium, "draws": r.draws, "weak": r.weak,
                 })),
@@ -1435,10 +1622,14 @@ impl Table {
         });
 
         let (row, col) = grid_cell(hole);
+        let (combos, total_combos) = self.combos_now().unwrap_or((0, 0));
         let grid = json!({
             "now": self.grid_now(),
             "last": self.last_grid,
             "hero": row * 13 + col,
+            "combos": combos,
+            "total": total_combos,
+            "response": self.last_response,
         });
 
         let quiz = self.quiz.as_ref().map(|q| q.id);
@@ -1454,6 +1645,7 @@ impl Table {
             "legal": legal,
             "spot": spot,
             "last_read": last_read,
+            "last_review_id": self.last_review_id,
             "grid": grid,
             "quiz": quiz,
             "feed": &self.feed[skip..],
@@ -1872,5 +2064,29 @@ mod tests {
             !item["text"].as_str().unwrap().is_empty(),
             "falls back to the engine's reasons"
         );
+    }
+
+    #[test]
+    fn v2_view_exposes_guess_funnel_rows_and_response() {
+        let mut table = new_table("mystery");
+        let reply = send(&mut table, json!({ "cmd": "guess", "style": "nit" }));
+        assert_eq!(reply["view"]["opponent"]["guess"], "nit");
+        while table.view()["phase"] == "bot" {
+            send(&mut table, json!({ "cmd": "bot" }));
+        }
+        let view = table.view();
+        assert!(!view["table"]["funnel"].as_array().unwrap().is_empty());
+        assert!(view["grid"]["total"].as_u64().unwrap() > 0);
+        assert!(!view["spot"]["rows"].as_array().unwrap().is_empty());
+        if let Some(raise) = view["legal"]["raise"].as_object() {
+            let min = raise["min"].as_u64().unwrap();
+            let reply = send(
+                &mut table,
+                json!({ "cmd": "act", "action": "raise", "amount": min }),
+            );
+            let resp = &reply["view"]["grid"]["response"];
+            assert_eq!(resp["amount"], min);
+            assert_eq!(resp["cells"].as_array().unwrap().len(), 169);
+        }
     }
 }

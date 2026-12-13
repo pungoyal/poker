@@ -225,6 +225,56 @@
   </form>
 </dialog>
 
+<!-- HOME-GAME FRIEND LAB DIALOG -->
+<dialog id="dlg-friend" class="dialog dialog-wide" aria-labelledby="friend-title" closedby="any">
+  <form method="dialog" id="friend-form">
+    <h2 id="friend-title">Fit a home-game friend</h2>
+    <input type="hidden" name="id" value="">
+    <div class="field-row">
+      <label class="field">Player name
+        <input type="text" name="name" maxlength="32" placeholder="e.g. Friday Dave" required>
+      </label>
+      <label class="field">Quick note <small>(optional)</small>
+        <input type="text" name="note" maxlength="64" placeholder="e.g. Limps wide, never folds turn">
+      </label>
+    </div>
+    <fieldset>
+      <legend>Optional · Fit from logged home-game counts</legend>
+      <div class="obs-grid">
+        <label class="field">Hands<input type="number" id="obs-hands" min="0" max="999" value="0"></label>
+        <label class="field">Played<input type="number" id="obs-played" min="0" max="999" value="0"></label>
+        <label class="field">Raised<input type="number" id="obs-raised" min="0" max="999" value="0"></label>
+        <label class="field">Faced bet<input type="number" id="obs-faced" min="0" max="999" value="0"></label>
+        <label class="field">Folded<input type="number" id="obs-folded" min="0" max="999" value="0"></label>
+        <label class="field">Bets<input type="number" id="obs-bets" min="0" max="999" value="0"></label>
+        <label class="field">Calls<input type="number" id="obs-calls" min="0" max="999" value="0"></label>
+      </div>
+      <div class="mod-head" style="margin:4px 0 0">
+        <span class="mono dim" id="obs-conf" style="font-size:11px">Enter hand counts to apply Bayesian smoothing toward Solid prior</span>
+        <button type="button" class="btn btn-sm" id="obs-fit">Fit sliders from counts</button>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Bayesian tendency dials</legend>
+      <div class="friend-grid">
+        <div class="friend-dials">
+          <label class="dial-row"><span>VPIP (plays hands)</span><b class="mono" id="val-vpip">75%</b><input type="range" name="vpip" min="15" max="95" value="75"></label>
+          <label class="dial-row"><span>PFR (raises preflop)</span><b class="mono" id="val-pfr">18%</b><input type="range" name="pfr" min="5" max="90" value="18"></label>
+          <label class="dial-row"><span>Fold to bets</span><b class="mono" id="val-fold">24%</b><input type="range" name="fold" min="10" max="80" value="24"></label>
+          <label class="dial-row"><span>Postflop aggression</span><b class="mono" id="val-agg">26%</b><input type="range" name="aggression" min="10" max="90" value="26"></label>
+          <label class="dial-row"><span>Typical bet size</span><b class="mono" id="val-bet">50% pot</b><input type="range" name="bet_size" min="33" max="125" value="50"></label>
+        </div>
+        <div class="compass-wrap" id="friend-compass" style="min-height:155px"></div>
+      </div>
+    </fieldset>
+    <div class="dialog-actions">
+      <button type="button" class="btn" data-close>Cancel</button>
+      <button type="submit" value="save" class="btn">Save profile</button>
+      <button type="submit" value="spar" class="btn btn-primary">Save &amp; Spar →</button>
+    </div>
+  </form>
+</dialog>
+
 <!-- HELP & SHORTCUTS DIALOG -->
 <dialog id="dlg-help" class="dialog" aria-labelledby="help-title" closedby="any">
   <form method="dialog">

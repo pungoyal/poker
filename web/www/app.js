@@ -28,7 +28,11 @@ function compassPoint(plays, agg, raises) {
   const x = Math.min(0.94, Math.max(0.08, a * 0.65 + r * 0.35));
   return { x, y };
 }
-const STORE = { save: 'poker.save', history: 'poker.history', settings: 'poker.settings' };
+const STORE = { save: 'poker.save', history: 'poker.history', settings: 'poker.settings', friends: 'poker.friends' };
+const DEFAULT_FRIENDS = [
+  { id: 'friday-dave', name: 'Friday Dave', note: 'Limps wide, calls down marginal pairs', hands: 42, vpip: 0.76, pfr: 0.16, fold: 0.24, aggression: 0.24, bet_size: 0.50 },
+  { id: 'sarah-btn', name: 'Sarah (BTN)', note: 'High 3-bet & polarized river pressure', hands: 28, vpip: 0.72, pfr: 0.64, fold: 0.34, aggression: 0.70, bet_size: 0.80 },
+];
 const HISTORY_KEPT = 3000;
 const DRILL_FROM = 300;
 const DRILL_SPOTS = 10;
@@ -44,6 +48,7 @@ const S = {
   spectrumTab: 'auto', // 'auto' | 'autopsy' | 'log'
   rangeTab: 'auto',    // 'auto' | 'likelihood' | 'response'
   settings: { fourColour: true, fast: false, apiKey: '', model: '', ...load(STORE.settings, {}) },
+  friends: load(STORE.friends, DEFAULT_FRIENDS),
   history: [],
   elsewhere: false,
   showNumbers: false,
@@ -326,8 +331,8 @@ function drawTopTelemetry(view) {
     const s = view.session;
     const opp = view.opponent.hidden ? 'Mystery ?' : cap(view.opponent.label);
     const resCls = s.result > 0 ? 't-pos' : s.result < 0 ? 't-neg' : '';
-    html = `<b>Hand ${view.hand_no}</b><span class="sep">·</span>` +
-      `<span>vs. <b class="${view.opponent.hidden ? 't-brass' : ''}">${esc(opp)}</b></span>`;
+    html = `<b>Hand ${view.hand_no}</b><span class="sep hide-xs">·</span>` +
+      `<span class="hide-xs">vs. <b class="${view.opponent.hidden ? 't-brass' : ''}">${esc(opp)}</b></span>`;
     if (s.reviewed > 0) {
       html += `<span class="sep hide-m">·</span><span class="hide-m">Cost <b class="t-cost">${bb(s.given_up)}</b>` +
         (s.per_100 != null ? ` (${Math.round(s.per_100)}/100)` : '') + `</span>`;
@@ -504,7 +509,7 @@ function drawStage(view) {
 
 // ---- Upper Right: 2D Mystery Archetype Read Compass -----------------------
 
-function compassSVG(seen, revealedStyle) {
+function compassSVG(seen, revealedStyle, customProfile = null) {
   const W = 280, H = 148, padX = 24, padY = 18;
   const toX = (v) => padX + Math.min(1, Math.max(0, v)) * (W - 2 * padX);
   const toY = (v) => padY + (1 - Math.min(1, Math.max(0, v))) * (H - 2 * padY);
@@ -525,6 +530,11 @@ function compassSVG(seen, revealedStyle) {
     dot = `
       <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${radius.toFixed(1)}" fill="rgba(212,168,83,0.12)" stroke="rgba(212,168,83,0.55)" stroke-width="1" stroke-dasharray="3 3"/>
       <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.5" fill="#E8C476" stroke="#0D0F0E" stroke-width="1.5"/>`;
+  } else if (customProfile) {
+    const pt = compassPoint(customProfile.vpip, customProfile.aggression, customProfile.pfr);
+    const cx = toX(pt.x), cy = toY(pt.y);
+    dot = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="15" fill="rgba(212,168,83,0.14)" stroke="rgba(212,168,83,0.55)" stroke-width="1"/>
+      <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.5" fill="#E8C476"/>`;
   } else if (revealedStyle && ARCHETYPE_COORDS[revealedStyle]) {
     const c = ARCHETYPE_COORDS[revealedStyle];
     const pt = compassPoint(c.vpip, c.agg, c.pfr);
@@ -576,7 +586,7 @@ function drawCompass(view) {
       ${headerCtrl}
     </div>
     <div class="compass-body">
-      <div class="compass-wrap">${compassSVG(seen, o.hidden ? null : o.label)}</div>
+      <div class="compass-wrap">${compassSVG(seen, o.hidden ? null : o.label, o.profile ?? null)}</div>
       ${footer}
     </div>`);
 }
@@ -1054,10 +1064,11 @@ function lifetime(filterKey = null) {
       line.count++;
       line.loss += d.loss / bigBlind;
       leaks.set(key, line);
-      // Do not spoil an active Mystery session's hidden archetype in the drill queue.
+      // Do not spoil an active Mystery session's hidden archetype or queue custom profiles (not replayable by name).
       if (!maskedMystery && entry.dec.length === entry.mine && (!filterKey || filterKey === key)) {
         let parsed = null;
         try { parsed = JSON.parse(entry.rec); } catch { /* ignore */ }
+        if (parsed?.opponent === 'custom') return;
         spots.push({
           rec: entry.rec, i, loss: d.loss / bigBlind, street: d.street,
           grade: gKey, key,
@@ -1196,11 +1207,11 @@ function drawHub(view) {
         <p>Full ring positions, limpers, and simultaneous multi-villain Bayesian ranges.</p>
         <span class="mono muted" style="font-size:11px">Engine Roadmap Step 6</span>
       </div>
-      <div class="mode-card is-roadmap">
-        <div class="mod-head" style="margin:0"><h3>Home-Game Friend Lab</h3><span class="badge badge-steel">Roadmap</span></div>
+      <button type="button" class="mode-card" data-nav="opponents">
+        <div class="mod-head" style="margin:0"><h3>Home-Game Friend Lab</h3><span class="badge badge-sage">Live</span></div>
         <p>Fit custom Bayesian opponents from real hands logged after your Friday night game.</p>
-        <span class="mono muted" style="font-size:11px">Engine Roadmap Step 7</span>
-      </div>
+        <span class="mono muted" style="font-size:11px">${plural(S.friends.length, 'profile')} · Spar or Fit →</span>
+      </button>
     </div>
 
     <div class="grid-2">
@@ -1379,7 +1390,7 @@ function drawOpponents(view) {
         </div>
       </div>
       <div class="reveal-right">
-        <div class="compass-wrap" style="min-height:155px">${compassSVG(o.seen, o.hidden ? null : o.label)}</div>
+        <div class="compass-wrap" style="min-height:155px">${compassSVG(o.seen, o.hidden ? null : o.label, o.profile ?? null)}</div>
       </div>
     </section>`;
   }
@@ -1415,15 +1426,46 @@ function drawOpponents(view) {
       </div>`).join('')
     : '<p class="dim" style="margin:8px 0">Completed hands in the current session will be logged here.</p>';
 
+  const friendCards = S.friends.map((f) => {
+    const conf = f.hands ? Math.round((f.hands / (f.hands + 15)) * 100) : null;
+    return `<div class="panel" style="justify-content:space-between;gap:10px">
+      <div class="mod-head" style="margin:0">
+        <h3 class="serif" style="margin:0;font-size:18px">${esc(f.name)} <span class="brass">★</span></h3>
+        <span class="dna-bars" aria-hidden="true">
+          <i style="height:${Math.round(f.vpip * 18)}px"></i>
+          <i style="height:${Math.round(f.pfr * 18)}px"></i>
+          <i style="height:${Math.round(f.fold * 18)}px"></i>
+          <i style="height:${Math.round(f.aggression * 18)}px"></i>
+        </span>
+      </div>
+      <div class="mono muted" style="font-size:11px">VPIP ${pct(f.vpip)} · PFR ${pct(f.pfr)} · Fold ${pct(f.fold)} · Agg ${pct(f.aggression)}${conf ? ` · ${f.hands}h (${conf}%)` : ''}</div>
+      ${f.note ? `<p class="dim" style="margin:0;font-size:12px">${esc(f.note)}</p>` : ''}
+      <div class="page-actions">
+        <button type="button" class="btn btn-primary btn-sm" data-spar-friend="${esc(f.id)}">Spar →</button>
+        <button type="button" class="btn btn-sm" data-edit-friend="${esc(f.id)}">Edit</button>
+        <button type="button" class="btn btn-sm btn-danger" data-del-friend="${esc(f.id)}">Delete</button>
+      </div>
+    </div>`;
+  }).join('');
+
   put('view-opponents', `
     <div class="page-head">
       <div>
-        <h1>Opponents &amp; Mystery Reveal</h1>
-        <p>Every archetype publishes its exact Bayesian strategy so the coach computes true exploitative EV.</p>
+        <h1>Opponents &amp; Home-Game Friend Lab</h1>
+        <p>Every built-in archetype and custom fitted friend publishes exact Bayesian tendencies so the coach computes true exploitative EV.</p>
+      </div>
+      <div class="page-actions">
+        <button type="button" class="btn btn-primary" data-do="new-friend">+ Fit Home-Game Friend</button>
       </div>
     </div>
     ${banner}
+    <span class="eyebrow">Core Home-Game Archetypes</span>
     <div class="grid-4">${styleCards}</div>
+    <div class="mod-head" style="margin:4px 0 -6px">
+      <span class="eyebrow">Home-Game Friend Lab · Custom Bayesian Profiles</span>
+      <button type="button" class="btn btn-sm" data-do="new-friend">+ Create / Fit Profile</button>
+    </div>
+    <div class="grid-2">${friendCards || '<div class="panel"><p class="dim">No custom friends saved yet. Click "+ Fit Home-Game Friend" to build one from your home game.</p></div>'}</div>
     <section class="panel">
       <div class="mod-head"><span class="eyebrow">Current Session Ledger</span><span class="mono muted" style="font-size:11px">${s ? plural(s.hands, 'hand') : ''}</span></div>
       <div class="past-list">${pastRows}</div>
@@ -1466,12 +1508,91 @@ function randomSeed() {
   return ((BigInt(a) << 21n) ^ BigInt(b)).toString();
 }
 
-async function newSession({ opponent = 'mystery', mode = (S.view?.kind === 'play' ? S.view.mode : 'teach'), stack = 100, seed = '' } = {}) {
+async function newSession({ opponent = 'mystery', custom = null, mode = (S.view?.kind === 'play' ? S.view.mode : 'teach'), stack = 100, seed = '' } = {}) {
   const chosen = String(seed).trim() || randomSeed();
   S.summaryId = null;
   S.reportOpened = false;
   setPage('table');
-  await run({ cmd: 'new', seed: chosen, sid: `${chosen}-${Date.now().toString(36)}`, opponent, mode, stack: Number(stack) });
+  const cmd = { cmd: 'new', seed: chosen, sid: `${chosen}-${Date.now().toString(36)}`, opponent, mode, stack: Number(stack) };
+  if (opponent === 'custom' && custom) cmd.custom = custom;
+  await run(cmd);
+}
+
+function updateFriendPreview() {
+  const f = $('friend-form');
+  const vpip = Number(f.elements.vpip.value) / 100;
+  const pfr = Math.min(vpip, Number(f.elements.pfr.value) / 100);
+  if (Number(f.elements.pfr.value) > Number(f.elements.vpip.value)) f.elements.pfr.value = f.elements.vpip.value;
+  const fold = Number(f.elements.fold.value) / 100;
+  const aggression = Number(f.elements.aggression.value) / 100;
+  const bet_size = Number(f.elements.bet_size.value) / 100;
+  $('val-vpip').textContent = pct(vpip);
+  $('val-pfr').textContent = pct(pfr);
+  $('val-fold').textContent = pct(fold);
+  $('val-agg').textContent = pct(aggression);
+  $('val-bet').textContent = `${Math.round(bet_size * 100)}% pot`;
+  $('friend-compass').innerHTML = compassSVG(null, null, { vpip, pfr, fold, aggression, bet_size });
+}
+
+function openFriendModal(existing = null) {
+  const f = $('friend-form');
+  $('friend-title').textContent = existing ? `Edit ${existing.name}` : 'Fit a home-game friend';
+  f.elements.id.value = existing?.id ?? '';
+  f.elements.name.value = existing?.name ?? '';
+  f.elements.note.value = existing?.note ?? '';
+  f.elements.vpip.value = Math.round((existing?.vpip ?? 0.72) * 100);
+  f.elements.pfr.value = Math.round((existing?.pfr ?? 0.24) * 100);
+  f.elements.fold.value = Math.round((existing?.fold ?? 0.30) * 100);
+  f.elements.aggression.value = Math.round((existing?.aggression ?? 0.32) * 100);
+  f.elements.bet_size.value = Math.round((existing?.bet_size ?? 0.66) * 100);
+  for (const id of ['obs-hands', 'obs-played', 'obs-raised', 'obs-faced', 'obs-folded', 'obs-bets', 'obs-calls']) {
+    $(id).value = id === 'obs-hands' ? String(existing?.hands ?? 0) : '0';
+  }
+  $('obs-conf').textContent = existing?.hands
+    ? `Fitted from ${existing.hands} logged hands (${Math.round((existing.hands / (existing.hands + 15)) * 100)}% confidence)`
+    : 'Enter hand counts to apply Bayesian smoothing toward Solid prior';
+  updateFriendPreview();
+  $('dlg-friend').showModal();
+}
+
+function fitFriendFromObservations() {
+  const num = (id) => Math.max(0, Number($(id).value) || 0);
+  const h = num('obs-hands');
+  const played = Math.min(h, num('obs-played'));
+  const raised = Math.min(played, num('obs-raised'));
+  const faced = num('obs-faced');
+  const folded = Math.min(faced, num('obs-folded'));
+  const bets = num('obs-bets');
+  const calls = num('obs-calls');
+  const prior = 10;
+  const vpip = (played + prior * 0.60) / (h + prior);
+  const pfr = Math.min(vpip, (raised + prior * 0.50) / (h + prior));
+  const fold = (folded + 6 * 0.42) / (faced + 6);
+  const agg = (bets + 6 * 0.52) / (bets + calls + 6);
+  const f = $('friend-form');
+  f.elements.vpip.value = Math.round(vpip * 100);
+  f.elements.pfr.value = Math.round(pfr * 100);
+  f.elements.fold.value = Math.round(fold * 100);
+  f.elements.aggression.value = Math.round(agg * 100);
+  const conf = Math.round((h / (h + 15)) * 100);
+  $('obs-conf').textContent = `Fitted from ${plural(h, 'hand')} (${conf}% confidence) — sliders updated`;
+  updateFriendPreview();
+}
+
+function sparFriend(id) {
+  const friend = S.friends.find((f) => f.id === id);
+  if (!friend) return;
+  newSession({
+    opponent: 'custom',
+    custom: {
+      name: friend.name,
+      vpip: friend.vpip,
+      pfr: friend.pfr,
+      fold: friend.fold,
+      aggression: friend.aggression,
+      bet_size: friend.bet_size,
+    },
+  });
 }
 
 function reportHTML(r) {
@@ -1659,6 +1780,7 @@ async function doIt(what) {
       if (!S.busy) await run({ cmd: 'skip' });
       break;
     case 'new': openNew(); break;
+    case 'new-friend': openFriendModal(); break;
     case 'drill': await startDrill(); break;
     case 'settings': openSettings(); break;
     case 'help': $('dlg-help').showModal(); break;
@@ -1681,7 +1803,7 @@ async function answer(choice) {
 document.addEventListener('click', (event) => {
   if (event.target.id === 'drills-export') return exportHands();
   if (event.target.id === 'drills-import') return $('import-file').click();
-  const el = event.target.closest('[data-act],[data-do],[data-answer],[data-amount],[data-nav],[data-lens],[data-mode],[data-spectab],[data-rangetab],[data-quick],[data-quick-start],[data-drill-leak],[data-drill-one],[data-close]');
+  const el = event.target.closest('[data-act],[data-do],[data-answer],[data-amount],[data-nav],[data-lens],[data-mode],[data-spectab],[data-rangetab],[data-quick],[data-quick-start],[data-spar-friend],[data-edit-friend],[data-del-friend],[data-drill-leak],[data-drill-one],[data-close]');
   if (!el || el.disabled) return;
   if ('close' in el.dataset) return el.closest('dialog').close();
   if (el.closest('#menu')) $('menu').close();
@@ -1695,7 +1817,13 @@ document.addEventListener('click', (event) => {
     S.spectrumTab = 'log';
     explain('free', el.dataset.quick);
   } else if (el.dataset.quickStart) newSession({ opponent: el.dataset.quickStart, ...(el.dataset.quickMode ? { mode: el.dataset.quickMode } : {}) });
-  else if (el.dataset.drillLeak) startDrill(el.dataset.drillLeak);
+  else if (el.dataset.sparFriend) sparFriend(el.dataset.sparFriend);
+  else if (el.dataset.editFriend) openFriendModal(S.friends.find((f) => f.id === el.dataset.editFriend));
+  else if (el.dataset.delFriend) {
+    S.friends = S.friends.filter((f) => f.id !== el.dataset.delFriend);
+    store(STORE.friends, S.friends);
+    if (S.view) renderAuxPages(S.view);
+  } else if (el.dataset.drillLeak) startDrill(el.dataset.drillLeak);
   else if (el.dataset.drillOne != null) {
     const spot = lifetime().spots[Number(el.dataset.drillOne)];
     if (spot) startDrill(null, spot);
@@ -1710,6 +1838,7 @@ document.addEventListener('input', (event) => {
   if (event.target.id === 'bet-input' && event.target.value !== '') {
     setBet(Number(event.target.value) * S.view.bb, 'input');
   }
+  if (event.target.closest('#friend-form') && event.target.type === 'range') updateFriendPreview();
 });
 
 document.addEventListener('change', (event) => {
@@ -1734,6 +1863,33 @@ $('dlg-new').addEventListener('close', (event) => {
   const dialog = event.target;
   if (dialog.returnValue === 'start') newSession(Object.fromEntries(new FormData($('new-form'))));
   dialog.returnValue = '';
+});
+$('obs-fit').addEventListener('click', fitFriendFromObservations);
+$('dlg-friend').addEventListener('close', (event) => {
+  const val = event.target.returnValue;
+  event.target.returnValue = '';
+  if (val !== 'save' && val !== 'spar') return;
+  const f = $('friend-form');
+  const name = f.elements.name.value.trim();
+  if (!name) return;
+  const id = f.elements.id.value || `friend-${Date.now().toString(36)}`;
+  const profile = {
+    id,
+    name: name.slice(0, 32),
+    note: f.elements.note.value.trim().slice(0, 64),
+    hands: Math.max(0, Number($('obs-hands').value) || 0),
+    vpip: Number(f.elements.vpip.value) / 100,
+    pfr: Math.min(Number(f.elements.vpip.value), Number(f.elements.pfr.value)) / 100,
+    fold: Number(f.elements.fold.value) / 100,
+    aggression: Number(f.elements.aggression.value) / 100,
+    bet_size: Number(f.elements.bet_size.value) / 100,
+  };
+  const idx = S.friends.findIndex((x) => x.id === id);
+  if (idx >= 0) S.friends[idx] = profile;
+  else S.friends.unshift(profile);
+  store(STORE.friends, S.friends);
+  if (val === 'spar') sparFriend(id);
+  else if (S.view) renderAuxPages(S.view);
 });
 $('dlg-report').addEventListener('close', (event) => {
   const v = event.target.returnValue;

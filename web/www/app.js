@@ -1,5 +1,6 @@
-// The page: draws the view the engine sends, and does what the engine leaves
-// to its host: timing, storage, keys and the call to the language model.
+// ♠ poker — Zero-Void Decision Instrument client.
+// Draws the view the Rust/WASM engine returns and handles timing, storage,
+// keyboard ergonomics, navigation, and optional BYOK Claude streaming.
 
 import { askClaude } from './claude.js';
 import * as hands from './hands.js';
@@ -9,13 +10,24 @@ const app = $('app');
 
 const RANKS = 'AKQJT98765432';
 const SUITS = { s: '♠', h: '♥', d: '♦', c: '♣' };
-const GRADE_ICON = { good: '✓', close: '≈', inaccuracy: '?', mistake: '✗', blunder: '✗✗', note: '·' };
 const GRADE_NAMES = [
   ['good', 'good', 'good'], ['close', 'close', 'close'], ['inaccuracy', 'inaccurate', 'inaccurate'],
   ['mistake', 'mistake', 'mistakes'], ['blunder', 'blunder', 'blunders'],
 ];
-// Finished hands live in IndexedDB (hands.js); poker.history is where older
-// versions kept them in localStorage, read once to move them over.
+// Typical heads-up baseline frequencies per archetype (shared by 2D compass & reveal table).
+const ARCHETYPE_COORDS = {
+  station: { label: 'STATION', vpip: 0.78, pfr: 0.18, fold: 0.20, agg: 0.22 },
+  maniac:  { label: 'MANIAC',  vpip: 0.88, pfr: 0.78, fold: 0.28, agg: 0.74 },
+  nit:     { label: 'NIT',     vpip: 0.34, pfr: 0.24, fold: 0.60, agg: 0.32 },
+  solid:   { label: 'SOLID',   vpip: 0.60, pfr: 0.50, fold: 0.42, agg: 0.52 },
+};
+function compassPoint(plays, agg, raises) {
+  const y = plays != null ? Math.min(0.94, Math.max(0.08, (plays - 0.25) / 0.72)) : 0.5;
+  const a = agg ?? raises ?? 0.45;
+  const r = raises ?? agg ?? 0.45;
+  const x = Math.min(0.94, Math.max(0.08, a * 0.65 + r * 0.35));
+  return { x, y };
+}
 const STORE = { save: 'poker.save', history: 'poker.history', settings: 'poker.settings' };
 const HISTORY_KEPT = 3000;
 const DRILL_FROM = 300;
@@ -27,27 +39,29 @@ const STREETS = ['Preflop', 'Flop', 'Turn', 'River'];
 const S = {
   view: null,
   info: null,
+  page: 'table',       // 'hub' | 'table' | 'drills' | 'opponents'
+  lens: 'decide',      // mobile lens: 'decide' | 'range' | 'read'
+  spectrumTab: 'auto', // 'auto' | 'autopsy' | 'log'
+  rangeTab: 'auto',    // 'auto' | 'likelihood' | 'response'
   settings: { fourColour: true, fast: false, apiKey: '', model: '', ...load(STORE.settings, {}) },
-  history: [],        // finished hands, oldest first, as stored by hands.js
-  elsewhere: false,   // another tab has taken over the session
+  history: [],
+  elsewhere: false,
   showNumbers: false,
-  bet: null,          // the raise amount chosen, in chips
-  betFor: '',         // the decision it was chosen for
-  toggled: new Map(), // reviews opened or closed by hand
-  streams: new Map(), // replies from Claude as they arrive, by feed id
+  bet: null,
+  betFor: '',
+  streams: new Map(),
   busy: 0,
-  drawn: { hand: null, board: [], shown: false, feed: new Map(), sections: {} },
+  drawn: { hand: null, board: [], shown: false, sections: {} },
   botTimer: null,
   summaryId: null,
+  reportOpened: false,
 };
 
 function load(key, fallback) {
   try {
     const text = localStorage.getItem(key);
     return text ? JSON.parse(text) : fallback;
-  } catch {
-    return fallback;
-  }
+  } catch { return fallback; }
 }
 
 function store(key, value) {
@@ -59,33 +73,42 @@ function store(key, value) {
   }
 }
 
-// ---- words and numbers ----------------------------------------------------
+// ---- formatting helpers ---------------------------------------------------
 
 const esc = (text) => String(text ?? '').replace(/[&<>"']/g, (c) => (
   { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-/** A number of big blinds as text: "2.5bb". */
 function bb(x, signed = false) {
   let text = x.toFixed(2).replace(/\.?0+$/, '');
   if (text === '-0') text = '0';
-  const sign = signed && x > 0 && text !== '0' ? '+' : '';
-  return `${sign}${text.replace('-', '−')}bb`;
+  const signStr = signed && x > 0 && text !== '0' ? '+' : '';
+  return `${signStr}${text.replace('-', '−')}bb`;
 }
-const chips = (n, signed) => bb(n / S.view.bb, signed);
+const chips = (n, signed = false) => bb(n / S.view.bb, signed);
 const pct = (x) => `${Math.round(x * 100)}%`;
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
-const minus = (text) => esc(text).replace('-', '−');
-const sign = (x) => (x > 0 ? 'pos' : x < 0 ? 'neg' : 'zero');
+const minus = (text) => esc(text).replace(/-/g, '−');
+const signCls = (x) => (x > 0 ? 'pos' : x < 0 ? 'neg' : 'zero');
+const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
 
 function cardHTML(code, cls = '', i = 0) {
-  const [rank, suit] = [code[0] === 'T' ? '10' : code[0], code[1]];
+  const rank = code[0] === 'T' ? '10' : code[0];
+  const suit = code[1];
   return `<span class="card s-${suit} ${cls}" style="--i:${i}" role="img" aria-label="${rank}${SUITS[suit]}">` +
     `<b>${rank}</b><i>${SUITS[suit]}</i></span>`;
 }
 const miniCards = (codes) => codes.map((c) =>
   `<span class="mini s-${c[1]}">${c[0] === 'T' ? '10' : c[0]}${SUITS[c[1]]}</span>`).join('');
 
-// ---- the engine -----------------------------------------------------------
+function put(id, html) {
+  if (S.drawn.sections[id] === html) return false;
+  S.drawn.sections[id] = html;
+  const el = $(id);
+  if (el) el.innerHTML = html;
+  return true;
+}
+
+// ---- WASM worker bridge ---------------------------------------------------
 
 const waiting = new Map();
 let worker = null;
@@ -93,8 +116,6 @@ let sent = 0;
 let engineReady;
 let crashes = 0;
 
-/** Starts the engine in a fresh worker. Commands still waiting on the old
- *  one are answered with an error. */
 function startEngine() {
   worker?.terminate();
   for (const resolve of waiting.values()) resolve({ error: 'the engine was restarted', dropped: true });
@@ -120,9 +141,6 @@ function send(cmd) {
   });
 }
 
-/** After the engine panicked, which leaves it unable to run anything more:
- *  a new one, back at the last save. A second crash in a row gives up on
- *  the save, a third on the table. */
 async function restartEngine() {
   crashes++;
   clearTimeout(S.botTimer);
@@ -133,20 +151,16 @@ async function restartEngine() {
     toast(`The table could not be set up again (${error.message}). Reload the page.`);
     return;
   }
-  if (crashes > 2) {
-    toast('The table keeps failing. Reload the page to try again.');
-    return;
-  }
+  if (crashes > 2) return toast('The table keeps failing. Reload the page to try again.');
   if (crashes > 1) {
     store(STORE.save, null);
     toast('The table failed again on your saved session, so a new one has started.');
   } else {
-    toast('The table hit an error and was set up again from your last save.');
+    toast('The table hit an error and was restored from your last save.');
   }
   await resume();
 }
 
-/** Runs a command and draws what comes back. */
 async function run(cmd, { quiet = false } = {}) {
   if (S.elsewhere) return { error: 'This session is open in another tab.' };
   S.busy++;
@@ -162,8 +176,6 @@ async function run(cmd, { quiet = false } = {}) {
     if (reply.entry) {
       S.history.push(reply.entry);
       S.history.splice(0, Math.max(0, S.history.length - HISTORY_KEPT));
-      // The hand is stored before the save that counts it, so a save never
-      // claims a hand that is not there.
       try {
         await hands.add([reply.entry], HISTORY_KEPT);
         tabs?.postMessage({ hands: true });
@@ -183,10 +195,8 @@ async function run(cmd, { quiet = false } = {}) {
   }
 }
 
-// ---- other tabs -----------------------------------------------------------
+// ---- multi-tab lock -------------------------------------------------------
 
-// Only one tab can play the saved session: when another saves it, this one
-// steps aside instead of overwriting it with a stale copy.
 const tabs = 'BroadcastChannel' in self ? new BroadcastChannel('poker') : null;
 if (tabs) {
   tabs.onmessage = async ({ data }) => {
@@ -202,19 +212,24 @@ if (tabs) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
+const handKey = (view) => `${view.kind}:${view.seed ?? ''}:${view.hand_no}:${view.drill?.index ?? ''}`;
+const decisionKey = (view) => `${handKey(view)}:${view.table.log.join('|').length}`;
 
-/** Draws a view. When an all-in runs the board out at once, the streets are
- *  dealt one after another before the result is shown. */
 async function show(view) {
   const before = S.drawn.hand === handKey(view) ? S.drawn.board.length : 0;
   const board = view.table.board;
   if (view.outcome && board.length > before && before < 5 && !calm.matches && S.view) {
     const stops = [3, 4, 5].filter((n) => n > before && n <= board.length);
     for (const n of stops) {
-      draw({ ...view, phase: 'runout', outcome: null, legal: null,
-        table: { ...view.table, board: board.slice(0, n), bot: { ...view.table.bot, cards: null, rank: null },
-          hero: { ...view.table.hero, rank: null } } });
-      await sleep(n === 3 ? 900 : 800);
+      draw({
+        ...view, phase: 'runout', outcome: null, legal: null,
+        table: {
+          ...view.table, board: board.slice(0, n),
+          bot: { ...view.table.bot, cards: null, rank: null },
+          hero: { ...view.table.hero, rank: null },
+        },
+      });
+      await sleep(n === 3 ? 850 : 750);
     }
   }
   draw(view);
@@ -224,272 +239,689 @@ async function show(view) {
 function afterDraw(view) {
   clearTimeout(S.botTimer);
   if (view.phase === 'bot') {
-    S.botTimer = setTimeout(() => run({ cmd: 'bot' }), S.settings.fast || calm.matches ? 120 : 750);
+    S.botTimer = setTimeout(() => run({ cmd: 'bot' }), S.settings.fast || calm.matches ? 120 : 680);
   }
-  if (view.phase === 'over' && view.report && !$('dlg-report').open) openReport();
+  if (view.phase === 'over' && view.report && !S.reportOpened && !$('dlg-report').open && S.page === 'table') {
+    openReport();
+  }
 }
 
-const handKey = (view) => `${view.kind}:${view.seed ?? ''}:${view.hand_no}:${view.drill?.index ?? ''}`;
-const decisionKey = (view) => `${handKey(view)}:${view.table.log.join('|').length}`;
+// ---- navigation -----------------------------------------------------------
 
-// ---- drawing --------------------------------------------------------------
-
-/** Replaces a section's markup only when it changed. */
-function put(id, html) {
-  if (S.drawn.sections[id] === html) return false;
-  S.drawn.sections[id] = html;
-  $(id).innerHTML = html;
-  return true;
+function setPage(page) {
+  S.page = page;
+  app.dataset.view = page;
+  for (const id of ['table', 'hub', 'drills', 'opponents']) {
+    $(`view-${id}`).hidden = id !== page;
+  }
+  for (const btn of document.querySelectorAll('[data-nav]')) {
+    const on = btn.dataset.nav === page;
+    btn.classList.toggle('is-active', on);
+    btn.setAttribute('aria-current', on ? 'page' : 'false');
+  }
+  if (S.view) renderAuxPages(S.view);
 }
+
+function setLens(lens) {
+  S.lens = lens;
+  app.dataset.lens = lens;
+  for (const btn of document.querySelectorAll('.mobile-lenses [role=tab]')) {
+    btn.setAttribute('aria-selected', String(btn.dataset.lens === lens));
+  }
+  if (lens === 'decide') $('lens-dot').hidden = true;
+}
+
+// ---- main draw coordinator ------------------------------------------------
 
 function draw(view) {
   const first = !S.view;
+  const newHand = !S.view || handKey(view) !== handKey(S.view);
   const newDecision = !S.view || decisionKey(view) !== decisionKey(S.view) || view.phase !== S.view.phase;
   if (first || view.mode !== S.view.mode) S.showNumbers = view.mode === 'full';
+  if (newHand) {
+    S.rangeTab = 'auto';
+    S.spectrumTab = 'auto';
+  }
   S.view = view;
   app.dataset.phase = view.phase;
   app.dataset.kind = view.kind;
   app.dataset.mode = view.mode;
   app.classList.toggle('two-colour', !S.settings.fourColour);
-  if ($('mode').value !== view.mode) $('mode').value = view.mode;
-  $('mode').disabled = view.kind !== 'play' || view.phase === 'over';
+
+  for (const b of document.querySelectorAll('#mode-seg button')) {
+    b.setAttribute('aria-pressed', String(b.dataset.mode === view.mode));
+    b.disabled = view.kind !== 'play' || view.phase === 'over';
+  }
+  $('mode-mobile').value = view.mode;
+  $('mode-mobile').disabled = view.kind !== 'play' || view.phase === 'over';
 
   if (view.legal?.raise && (newDecision || S.betFor !== decisionKey(view))) {
     const presets = view.legal.raise.presets;
     S.bet = presets[Math.min(1, presets.length - 1)].amount;
     S.betFor = decisionKey(view);
   }
-  drawBar(view);
-  drawFelt(view);
-  drawDock(view);
-  drawFeed(view);
+
+  drawTopTelemetry(view);
+  drawFunnel(view);
+  drawStage(view);
+  drawCompass(view);
+  drawSpectrum(view);
   drawRange(view);
-  drawOpponent(view);
-  drawLog(view);
-  drawSession(view);
+  if (S.lens !== 'decide' && (view.quiz != null || (newDecision && view.last_review_id != null))) {
+    $('lens-dot').hidden = false;
+  }
+  if (S.page !== 'table') renderAuxPages(view);
 }
 
-function drawBar(view) {
+// ---- Top Telemetry Bar ----------------------------------------------------
+
+function drawTopTelemetry(view) {
   let html;
   if (view.kind === 'drill') {
     const d = view.drill;
-    html = `<span class="stat"><b>Drill</b> spot ${d.index} of ${d.spots}</span>` +
-      `<span class="stat hide-s">${d.correct} played well</span>`;
+    html = `<span class="t-brass">DRILL</span><span class="sep">·</span>` +
+      `<b>Spot ${d.index}/${d.spots}</b><span class="sep">·</span>` +
+      `<span class="t-pos">${d.correct} sound</span>`;
   } else {
     const s = view.session;
-    html = `<span class="stat">Hand <b>${view.hand_no}</b></span>` +
-      `<span class="stat hide-s">vs <b>${esc(view.opponent.label)}</b></span>` +
-      `<span class="stat ${sign(s.result)}" title="Your result over finished hands"><b>${bb(s.result, true)}</b></span>`;
+    const opp = view.opponent.hidden ? 'Mystery ?' : cap(view.opponent.label);
+    const resCls = s.result > 0 ? 't-pos' : s.result < 0 ? 't-neg' : '';
+    html = `<b>Hand ${view.hand_no}</b><span class="sep">·</span>` +
+      `<span>vs. <b class="${view.opponent.hidden ? 't-brass' : ''}">${esc(opp)}</b></span>`;
     if (s.reviewed > 0) {
-      html += `<span class="stat hide-s" title="Chips given up to mistakes, by the coach's estimate">` +
-        `mistakes cost <b class="cost">${bb(s.given_up)}</b>` +
-        (s.per_100 != null ? ` <span class="hide-m">· ${Math.round(s.per_100)}bb per 100 hands</span>` : '') + `</span>`;
+      html += `<span class="sep hide-m">·</span><span class="hide-m">Cost <b class="t-cost">${bb(s.given_up)}</b>` +
+        (s.per_100 != null ? ` (${Math.round(s.per_100)}/100)` : '') + `</span>`;
     }
+    html += `<span class="sep">·</span><b class="${resCls}">${bb(s.result, true)}</b>`;
   }
   put('bar-stats', html);
 }
 
-function drawFelt(view) {
+// ---- Upper Left: Bayesian Street Funnel -----------------------------------
+
+function drawFunnel(view) {
+  const t = view.table;
+  const funnelByStreet = new Map((t.funnel ?? []).map((f) => [f.street.toLowerCase(), f]));
+  const streets = [];
+  for (const line of t.log) {
+    const at = line.indexOf(':');
+    const head = at > 0 ? line.slice(0, at) : line;
+    const streetWord = head.split(' ')[0];
+    const key = streetWord.toLowerCase();
+    streets.push({
+      street: streetWord,
+      head,
+      body: at > 0 ? line.slice(at + 1).trim() : '',
+      step: funnelByStreet.get(key) ?? null,
+    });
+  }
+  if (!streets.length) {
+    for (const step of (t.funnel ?? [])) {
+      streets.push({ street: step.street, head: step.street, body: '', step });
+    }
+  }
+
+  const rows = streets.map((item, idx) => {
+    const isCurrent = idx === streets.length - 1;
+    const step = item.step;
+    const hasCombos = step && step.total != null && step.total > 0;
+    const share = hasCombos ? step.to / step.total : null;
+    const boardTxt = item.head.includes(' ')
+      ? miniCards(t.board.slice(0, item.street === 'Flop' ? 3 : item.street === 'Turn' ? 4 : 5))
+      : '';
+    const doneCls = isCurrent && view.outcome ? 'is-done' : isCurrent ? 'is-current' : '';
+    const actionsText = item.body
+      ? esc(item.body)
+      : (isCurrent && view.phase === 'hero'
+        ? (view.legal?.to_call > 0 ? `<b>Your turn</b> · Face ${chips(view.legal.to_call)}` : '<b>Your turn</b> · Free to check')
+        : 'Waiting…');
+    const barHTML = hasCombos
+      ? `<div class="funnel-bar-wrap">
+          <div class="funnel-track"><div class="funnel-fill" style="width:${Math.max(4, Math.round(share * 100))}%"></div></div>
+          <span class="funnel-combos">${step.from !== step.to ? `${step.from}→` : ''}${step.to} (${pct(share)})</span>
+        </div>`
+      : '';
+    const potTxt = step?.pot != null ? `<span class="funnel-pot">Pot ${chips(step.pot)}</span>` : '';
+    return `<div class="funnel-row ${doneCls}">
+      <div class="funnel-top">
+        <span class="funnel-street">${esc(item.street)} ${boardTxt}</span>
+        ${potTxt}
+      </div>
+      ${barHTML}
+      <div class="funnel-actions">${actionsText}</div>
+    </div>`;
+  }).join('');
+
+  const eff = Math.min(t.hero.stack, t.bot.stack);
+  const spr = (eff / Math.max(1, t.pot)).toFixed(1);
+  put('mod-funnel', `
+    <div class="mod-head">
+      <span class="eyebrow">${view.mode === 'off' ? 'Hand Action Line' : 'Hand Funnel · Range Compression'}</span>
+      <span class="badge">${plural(streets.length, 'street')}</span>
+    </div>
+    <div class="funnel-list">${rows || '<p class="dim">Dealing…</p>'}</div>
+    <div class="funnel-top" style="margin-top:8px;padding-top:6px;border-top:1px solid var(--line)">
+      <span class="muted">SPR <b class="brass">${spr}×</b></span>
+      <span class="muted">Eff ${chips(eff)}</span>
+    </div>`);
+}
+
+// ---- Upper Center: Zero-Void Monumental Card Stage ------------------------
+
+function drawStage(view) {
   const t = view.table;
   const key = handKey(view);
   const fresh = S.drawn.hand !== key;
   const oldBoard = fresh ? [] : S.drawn.board;
   const o = view.outcome;
-  const over = view.phase === 'over';
   const turn = view.phase === 'bot' ? 'bot' : view.phase === 'hero' ? 'hero' : null;
-  const said = (who) => (t.last?.who === who && !o
-    ? `<div class="say" key="${esc(t.last.text)}">${esc(t.last.text.replace(/^(You|Bot) /, '').replace(/\.$/, ''))}</div>` : '');
-  const stack = (seat) => (seat.stack === 0 && !o ? '<b class="allin">all-in</b>' : `<b>${chips(seat.stack)}</b>`);
-  const button = (seat) => (seat.button
-    ? '<span class="seatpos is-btn" title="Button: posts the small blind, acts first before the flop and last after it">BTN</span>'
-    : '<span class="seatpos" title="Big blind: acts last before the flop and first after it">BB</span>');
-  const bet = (seat, who, extra = '') => `<div class="bet bet-${who}">` +
-    (seat.bet > 0 && !o ? `<span class="chip"><i></i>${chips(seat.bet)}</span>` : '') + said(who) + extra + `</div>`;
 
   const shown = Boolean(t.bot.cards);
   const botCards = shown
-    ? t.bot.cards.map((c, i) => cardHTML(c, S.drawn.shown && !fresh ? '' : 'flip', i)).join('')
+    ? t.bot.cards.map((c, i) => cardHTML(c, 'bot-card', i)).join('')
     : (o && !o.showdown && o.winner === 'hero'
-      ? '<span class="card back mucked"></span><span class="card back mucked"></span>'
-      : `<span class="card back ${fresh ? 'deal' : ''}" style="--i:0"></span><span class="card back ${fresh ? 'deal' : ''}" style="--i:1"></span>`);
+      ? '<span class="card bot-card back mucked"></span><span class="card bot-card back mucked"></span>'
+      : '<span class="card bot-card back"></span><span class="card bot-card back"></span>');
   const heroFolded = o && !o.showdown && o.winner === 'bot';
-  const heroCards = t.hero.cards.map((c, i) => cardHTML(c, `${fresh ? 'deal' : ''} ${heroFolded ? 'mucked' : ''}`, i)).join('');
+  const heroCards = t.hero.cards.map((c, i) =>
+    cardHTML(c, `hero-card ${fresh ? 'deal' : ''} ${heroFolded ? 'mucked' : ''}`, i)).join('');
 
+  const slotLabels = ['F', 'F', 'F', 'TURN', 'RIVER'];
   const board = [0, 1, 2, 3, 4].map((i) => (t.board[i]
     ? cardHTML(t.board[i], oldBoard[i] === t.board[i] ? '' : 'deal', Math.max(0, i - oldBoard.length))
-    : '<span class="card slot"></span>')).join('');
+    : `<span class="card slot">${slotLabels[i]}</span>`)).join('');
 
-  let result = '';
+  const oppName = view.opponent.hidden ? 'Mystery' : cap(view.opponent.label);
+  const posBadge = (isBtn) => isBtn
+    ? '<span class="seat-pos is-btn">BTN</span>'
+    : '<span class="seat-pos">BB</span>';
+  const botAction = turn === 'bot'
+    ? '<span class="action-pill is-think">thinking…</span>'
+    : t.bot.rank
+      ? `<span class="action-pill">${esc(t.bot.rank)}</span>`
+      : t.last?.who === 'bot'
+        ? `<span class="action-pill">${esc(t.last.text.replace(/^Bot /, '').replace(/\.$/, ''))}</span>`
+        : '';
+
+  const eff = Math.min(t.hero.stack, t.bot.stack);
+  const spr = (eff / Math.max(1, t.pot)).toFixed(1);
+  let potBlock;
   if (o) {
     const net = o.net / view.bb;
     const text = o.winner === 'split' ? 'Split pot' : o.winner === 'hero' ? `You win ${bb(net)}` : `You lose ${bb(-net)}`;
-    result = `<div class="result ${sign(net)}">${text}</div>`;
+    potBlock = `<div class="pot-pill ${o.winner === 'hero' ? 'is-win' : o.winner === 'bot' ? 'is-lose' : ''}">` +
+      `<span>Pot ${chips(t.pot)}</span><span>·</span><b>${text}</b></div>`;
+  } else {
+    potBlock = `<div class="pot-pill"><span>Pot</span><b>${chips(t.pot)}</b><span>·</span><span>${esc(t.street)}</span><span>·</span><span>SPR ${spr}×</span></div>`;
   }
-  const label = view.kind === 'drill' ? view.opponent.label : (view.opponent.hidden ? 'Mystery' : view.opponent.label);
-  const name = esc(label[0].toUpperCase() + label.slice(1));
-  const botWins = o && o.winner === 'bot';
-  const heroWins = o && o.winner === 'hero';
 
-  const html = `
-    <div class="seat seat-bot ${turn === 'bot' ? 'is-turn' : ''} ${botWins ? 'is-winner' : ''}">
-      <div class="seat-id">
-        <span class="avatar" aria-hidden="true">${view.opponent.hidden ? '?' : name[0]}</span>
-        <span class="who"><span class="name">${name}</span>${button(t.bot)}</span>
-        <span class="stack">${stack(t.bot)}</span>
+  let rightAction = '';
+  if (view.phase === 'next') {
+    const label = view.kind === 'drill' && view.drill.index >= view.drill.spots ? 'Finish drill' : view.kind === 'drill' ? 'Next spot' : 'Deal next hand';
+    rightAction = `<button type="button" class="next-btn-inline" data-do="next">${label} <kbd>Space</kbd></button>`;
+  } else if (view.phase === 'over') {
+    rightAction = `<button type="button" class="next-btn-inline" data-do="${view.kind === 'drill' ? 'back' : 'new'}">${view.kind === 'drill' ? 'Back to table' : 'New session →'}</button>`;
+  } else if (view.phase === 'hero' && view.mode !== 'off') {
+    const eqText = S.showNumbers && view.spot ? `${pct(view.spot.equity)} Eq · Hide` : 'Equity · Peek';
+    rightAction = `<button type="button" class="peek-btn" data-do="peek" aria-pressed="${S.showNumbers}">` +
+      `<span>${S.showNumbers ? '◉' : '🔒'} ${eqText}</span><kbd>N</kbd></button>`;
+  }
+
+  put('mod-stage', `
+    <div class="stage-row">
+      <div class="seat-pill ${turn === 'bot' ? 'is-turn' : ''}">
+        <span class="seat-avatar" aria-hidden="true">${view.opponent.hidden ? '?' : oppName[0]}</span>
+        <b>${esc(oppName)}</b>
+        ${posBadge(t.bot.button)}
+        <span class="seat-stack">${t.bot.stack === 0 && !o ? 'ALL-IN' : chips(t.bot.stack)}</span>
       </div>
-      <div class="hole hole-bot">${botCards}</div>
+      <div class="cards-row compact">${botCards}${botAction}</div>
     </div>
-    ${bet(t.bot, 'bot', t.bot.rank ? `<span class="rank">${esc(t.bot.rank)}</span>`
-      : (turn === 'bot' ? '<span class="thinking">thinking<i>.</i><i>.</i><i>.</i></span>' : ''))}
-    <div class="middle">
-      <div class="board" aria-label="Board">${board}</div>
-      <div class="pot ${o ? 'is-over' : ''}">
-        ${result || `<span class="pot-label">Pot</span><b key="${t.pot}">${chips(t.pot)}</b>`}
-        <span class="street">${esc(t.street)}</span>
-      </div>
+
+    <div class="stage-center">
+      <div class="cards-row" aria-label="Board cards">${board}</div>
+      ${potBlock}
     </div>
-    ${bet(t.hero, 'hero')}
-    <div class="seat seat-hero ${turn === 'hero' ? 'is-turn' : ''} ${heroWins ? 'is-winner' : ''}">
-      <div class="hole hole-hero">${heroCards}</div>
-      <div class="seat-id">
-        <span class="who"><span class="name">You</span>${button(t.hero)}</span>
-        <span class="stack">${stack(t.hero)}</span>
+
+    <div class="stage-row">
+      <div class="hero-block">
+        <div class="cards-row compact">${heroCards}</div>
+        <div class="hero-meta">
+          <div class="hero-meta-top">
+            <span>You</span>${posBadge(t.hero.button)}
+            <span class="seat-stack">${t.hero.stack === 0 && !o ? 'ALL-IN' : chips(t.hero.stack)}</span>
+          </div>
+          <div class="hero-made">${esc(t.hero.rank ?? t.hero.hand)}</div>
+        </div>
       </div>
-      <div class="made">${esc(t.hero.rank ?? t.hero.hand)}</div>
-    </div>` +
-    (turn === 'hero' && view.mode !== 'off'
-      ? `<button type="button" class="felt-peek" data-do="peek" aria-pressed="${S.showNumbers}" ` +
-        `aria-label="${S.showNumbers ? 'Hide the numbers' : 'Peek at your equity and the best play'}">` +
-        `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z"/><circle cx="12" cy="12" r="2.8"/></svg></button>` : '');
-  put('felt', html);
+      ${rightAction}
+    </div>`);
+
   S.drawn.hand = key;
   S.drawn.board = t.board.slice();
   S.drawn.shown = shown;
-  void over;
 }
 
-/** The share of the pot a raise to `amount` bets. */
-function share(legal, amount) {
-  return (amount - legal.opp_commit) / (legal.pot + legal.to_call);
+// ---- Upper Right: 2D Mystery Archetype Read Compass -----------------------
+
+function compassSVG(seen, revealedStyle) {
+  const W = 280, H = 148, padX = 24, padY = 18;
+  const toX = (v) => padX + Math.min(1, Math.max(0, v)) * (W - 2 * padX);
+  const toY = (v) => padY + (1 - Math.min(1, Math.max(0, v))) * (H - 2 * padY);
+
+  const refs = Object.entries(ARCHETYPE_COORDS).map(([key, c]) => {
+    const pt = compassPoint(c.vpip, c.agg, c.pfr);
+    const cx = toX(pt.x), cy = toY(pt.y);
+    const active = revealedStyle === key;
+    return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${active ? 4.5 : 3}" fill="${active ? '#D4A853' : 'rgba(255,255,255,0.22)'}"/>`;
+  }).join('');
+
+  let dot = '';
+  if (seen && seen.hands > 0) {
+    const pt = compassPoint(seen.plays, seen.aggression, seen.raises);
+    const cx = toX(pt.x), cy = toY(pt.y);
+    // Uncertainty circle shrinks as hand sample grows (1 -> 25+ hands)
+    const radius = Math.max(11, 34 - Math.min(25, seen.hands) * 0.9);
+    dot = `
+      <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${radius.toFixed(1)}" fill="rgba(212,168,83,0.12)" stroke="rgba(212,168,83,0.55)" stroke-width="1" stroke-dasharray="3 3"/>
+      <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.5" fill="#E8C476" stroke="#0D0F0E" stroke-width="1.5"/>`;
+  } else if (revealedStyle && ARCHETYPE_COORDS[revealedStyle]) {
+    const c = ARCHETYPE_COORDS[revealedStyle];
+    const pt = compassPoint(c.vpip, c.agg, c.pfr);
+    const cx = toX(pt.x), cy = toY(pt.y);
+    dot = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="16" fill="rgba(212,168,83,0.14)" stroke="rgba(212,168,83,0.5)" stroke-width="1"/>
+      <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.5" fill="#E8C476"/>`;
+  }
+
+  return `<svg class="compass-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="2D opponent tendency compass">
+    <line x1="${W / 2}" y1="10" x2="${W / 2}" y2="${H - 10}" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
+    <line x1="10" y1="${H / 2}" x2="${W - 10}" y2="${H / 2}" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
+    <text x="10" y="14" fill="#67D3A2" font-size="8.5" font-family="JetBrains Mono, monospace" font-weight="600">STATION</text>
+    <text x="${W - 10}" y="14" text-anchor="end" fill="#F08A87" font-size="8.5" font-family="JetBrains Mono, monospace" font-weight="600">MANIAC</text>
+    <text x="10" y="${H - 6}" fill="#8EC0EB" font-size="8.5" font-family="JetBrains Mono, monospace" font-weight="600">NIT</text>
+    <text x="${W - 10}" y="${H - 6}" text-anchor="end" fill="#9AA39E" font-size="8.5" font-family="JetBrains Mono, monospace" font-weight="600">SOLID</text>
+    <text x="${W / 2}" y="12" text-anchor="middle" fill="#646E69" font-size="7.5" font-family="JetBrains Mono, monospace">LOOSE</text>
+    <text x="${W / 2}" y="${H - 5}" text-anchor="middle" fill="#646E69" font-size="7.5" font-family="JetBrains Mono, monospace">TIGHT</text>
+    <text x="8" y="${H / 2 - 4}" fill="#646E69" font-size="7.5" font-family="JetBrains Mono, monospace">PASSIVE</text>
+    <text x="${W - 8}" y="${H / 2 - 4}" text-anchor="end" fill="#646E69" font-size="7.5" font-family="JetBrains Mono, monospace">AGGR</text>
+    ${refs}
+    ${dot}
+  </svg>`;
+}
+
+function drawCompass(view) {
+  const o = view.opponent;
+  const seen = o.seen;
+  const styles = S.info?.styles ?? [];
+  const headerCtrl = o.hidden
+    ? `<select class="compass-select" id="guess-select" aria-label="Your archetype hypothesis">
+        <option value="" ${!o.guess ? 'selected' : ''}>Read: Unknown ▾</option>
+        ${styles.map((s) => `<option value="${esc(s.name)}" ${o.guess === s.name ? 'selected' : ''}>Read: ${esc(cap(s.name))}</option>`).join('')}
+      </select>`
+    : `<span class="badge badge-brass">${esc(cap(o.label))}</span>`;
+
+  const stat = (label, val) => `<div class="stat-chip"><span>${label}</span><b>${val == null ? '–' : pct(val)}</b></div>`;
+  const footer = seen
+    ? `<div class="compass-stats">
+        ${stat('VPIP', seen.plays)}
+        ${stat('PFR', seen.raises)}
+        ${stat('Fold', seen.folds)}
+        ${stat('Agg', seen.aggression)}
+      </div>`
+    : `<p class="dim" style="margin:0;font-size:12px">${esc(o.counter ?? o.blurb ?? '')}</p>`;
+
+  put('mod-compass', `
+    <div class="mod-head">
+      <span class="eyebrow">${o.hidden ? 'Mystery Read Compass' : 'Opponent Profile'} ${seen ? `· ${seen.hands}h` : ''}</span>
+      ${headerCtrl}
+    </div>
+    <div class="compass-body">
+      <div class="compass-wrap">${compassSVG(seen, o.hidden ? null : o.label)}</div>
+      ${footer}
+    </div>`);
+}
+
+// ---- Lower Left: Unified In-Place Decision Spectrum & Coach ---------------
+
+function shareOfPot(legal, amount) {
+  return (amount - legal.opp_commit) / Math.max(1, legal.pot + legal.to_call);
 }
 
 function raiseLabel(legal, amount) {
   const r = legal.raise;
   return amount >= r.max
     ? { main: `All-in ${chips(amount)}`, sub: '' }
-    : { main: `${r.verb} ${chips(amount)}`, sub: `${pct(share(legal, amount))} pot` };
+    : { main: `${r.verb} ${chips(amount)}`, sub: `${pct(shareOfPot(legal, amount))} pot` };
 }
 
-function drawDock(view) {
-  const { legal, phase, outcome: o } = view;
-  const coached = view.mode !== 'off';
-  let strip = '';
-  let sizing = '';
-  let actions = '';
-  const key = (k) => `<kbd>${k}</kbd>`;
+function findRowForAction(rows, actionKey, amount = null) {
+  if (!rows) return null;
+  if (actionKey !== 'raise') return rows.find((r) => r.action_key === actionKey) ?? null;
+  // Exact match first, otherwise nearest priced raise within 1bb
+  const exact = rows.find((r) => r.action_key === 'raise' && r.amount === amount);
+  if (exact) return exact;
+  return rows.find((r) => r.action_key === 'raise' && Math.abs(r.amount - amount) <= S.view.bb) ?? null;
+}
 
-  if (phase === 'hero' && legal) {
-    const tiles = [];
-    const shown = S.showNumbers;
-    if (legal.to_call > 0) {
-      tiles.push(['To call', chips(legal.to_call), `into ${chips(legal.pot)}`, 'basic']);
-      // The price is a question the coach may be asking: teach mode keeps it back.
-      if (view.mode !== 'teach' || shown) tiles.push(['Price', `${pct(legal.pot_odds)}+`, 'wins to call']);
-    } else {
-      tiles.push(['Pot', chips(legal.pot), 'free to check', 'basic']);
-    }
-    tiles.push(['Stacks', `${legal.stacks_to_pot.toFixed(1)}×`, 'the pot behind', 'basic']);
-    if (coached && view.spot && shown) {
-      const sp = view.spot;
-      tiles.push(['Equity', pct(sp.equity), `vs ${sp.against}`]);
-      if (sp.best) {
-        const [, play, size] = sp.best.text.match(/^(\S+)(?: (.*))?$/);
-        const margin = sp.best.margin_text ? `ahead by ${esc(sp.best.margin_text)}` : 'the only option';
-        tiles.push(['Best play', esc(play), `${size ? `${esc(size)} · ` : ''}${margin}`, 'wide']);
-      }
-    }
-    strip = tiles.map(([label, value, sub, cls]) =>
-      `<div class="tile ${cls ?? ''}"><span class="tile-label">${label}</span><span class="tile-value">${value}</span>` +
-      `<span class="tile-sub">${sub}</span></div>`).join('');
-    if (coached) {
-      strip += `<button type="button" class="tile tile-toggle" data-do="peek" aria-pressed="${shown}" ` +
-        `title="Show or hide what the coach worked out (N)">` +
-        (shown ? `<span class="tile-value">Hide</span>` : `<span class="tile-label">Equity · best play</span><span class="tile-value">Peek</span>`) +
-        `${key('N')}</button>`;
-    }
+function evHeightPct(ev, rows) {
+  const evs = rows.map((r) => r.ev);
+  const lo = Math.min(...evs);
+  const hi = Math.max(...evs);
+  const span = Math.max(hi - lo, 0.12);
+  return Math.round(14 + ((ev - lo) / span) * 86);
+}
 
+function socraticHTML(view) {
+  const openQuiz = view.quiz != null ? view.feed.find((i) => i.id === view.quiz) : null;
+  if (openQuiz) {
+    const choices = openQuiz.choices.map((c, i) =>
+      `<button type="button" class="socratic-btn" data-answer="${i}"><kbd>${i + 1}</kbd><span>${esc(c)}</span></button>`).join('');
+    return `<div class="socratic-bar">
+      <div class="socratic-top">
+        <span class="eyebrow brass">Coach asks · ${esc(openQuiz.skill)}</span>
+        <button type="button" class="skip-link" data-do="skip">Skip [Esc]</button>
+      </div>
+      <p class="socratic-q">${esc(openQuiz.text)}</p>
+      <div class="socratic-choices">${choices}</div>
+    </div>`;
+  }
+  // If a quiz was just answered before acting on this spot, show compact verified line
+  const last = view.feed.at(-1);
+  if (last?.kind === 'quiz' && last.state === 'answered') {
+    const ok = last.grade === 'good' || last.grade === 'close' || last.grade === 'note';
+    const prefix = { good: '✓ Right', close: '≈ Close', inaccuracy: '✗ Not quite', note: '✓ Noted' }[last.grade] ?? '✓';
+    return `<div class="socratic-bar is-answered ${ok ? '' : 'is-wrong'}">
+      <div class="socratic-top">
+        <span class="mono" style="font-size:12px"><b class="${ok ? 'pos' : 'cost'}">${prefix}</b> · ${esc(last.note ?? '')}</span>
+      </div>
+    </div>`;
+  }
+  return '';
+}
+
+function claudeStripHTML(view, review) {
+  if (view.mode === 'off') return '';
+  // Look for latest Claude reply after this review
+  const reviewIdx = review ? view.feed.findIndex((i) => i.id === review.id) : -1;
+  const after = reviewIdx >= 0 ? view.feed.slice(reviewIdx + 1) : view.feed.slice(-4);
+  const coachMsg = after.findLast((i) => i.kind === 'coach');
+  const streamText = coachMsg ? (S.streams.get(coachMsg.id) ?? coachMsg.text) : '';
+
+  let body = '';
+  if (coachMsg) {
+    body = `<p class="claude-text" data-stream-id="${coachMsg.id}">${streamText ? esc(streamText) : 'Claude is thinking…'}</p>`;
+  } else if (review?.points?.length) {
+    body = `<ul class="claude-points">${review.points.slice(0, 2).map((p) => `<li>${esc(p)}</li>`).join('')}</ul>`;
+  }
+
+  const placeholder = S.settings.apiKey ? 'Ask Claude about this spot… [/]' : 'Set up Anthropic API key in Settings to ask Claude…';
+  return `<div class="claude-strip">
+    <div class="mod-head" style="margin-bottom:2px">
+      <span class="eyebrow">${coachMsg ? 'Claude · Engine-Grounded' : 'Key Decision Facts'}</span>
+      ${S.settings.apiKey ? '<span class="badge badge-brass">BYOK Active</span>' : '<button type="button" class="skip-link" data-do="settings">Connect Claude →</button>'}
+    </div>
+    ${body}
+    <div class="claude-ask-row">
+      <button type="button" class="quick-chip" data-quick="Why is the best play better than the next closest option here?">Why best?</button>
+      <button type="button" class="quick-chip" data-quick="How would this decision change against a Maniac or Calling Station?">Vs. other styles?</button>
+      <form class="ask-form" id="ask" autocomplete="off">
+        <input id="ask-input" type="text" name="question" placeholder="${esc(placeholder)}" aria-label="Ask Claude">
+        <button type="submit" class="ask-send" aria-label="Send">→</button>
+      </form>
+    </div>
+  </div>`;
+}
+
+function coachLogHTML(view) {
+  const items = view.feed.slice(-40).map((item) => {
+    if (item.kind === 'review') {
+      const badgeCls = item.grade === 'good' || item.grade === 'close' ? 'sage' : item.grade === 'inaccuracy' ? 'amber' : 'crimson';
+      const evRows = !item.note && item.rows?.length
+        ? `<div class="log-ev-rows">${item.rows.slice(0, 4).map((row) =>
+          `<div class="log-ev-row ${row.best ? 'is-best' : ''} ${row.chosen ? 'is-chosen' : ''}">` +
+          `<span>${esc(row.name)}${row.chosen ? ' ★' : ''}</span>` +
+          `<span>${row.best ? 'BEST' : minus(row.gap_text ?? '')}${row.folds != null ? ` · f${pct(row.folds)}` : ''}</span></div>`).join('')}</div>`
+        : '';
+      const reasons = item.note
+        ? `<p class="dim" style="margin:4px 0 0;font-size:12px">${esc(item.note)}</p>`
+        : (item.points?.length ? `<ul class="claude-points" style="margin-top:4px">${item.points.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>` : '');
+      return `<div class="log-card">
+        <div class="mod-head" style="margin-bottom:4px">
+          <span class="badge badge-${badgeCls}">${esc(item.label)}</span>
+          <span class="mono dim" style="font-size:11px">${esc(item.street)} · ${esc(item.action)}${item.loss > 0 ? ` · −${esc(item.loss_text)}` : ''}</span>
+        </div>
+        <div class="dim" style="font-size:12px">${esc(item.headline)} (${pct(item.equity)} eq)</div>
+        ${evRows}${reasons}
+      </div>`;
+    }
+    if (item.kind === 'you') return `<div class="log-card is-you">${esc(item.text)}</div>`;
+    if (item.kind === 'coach') {
+      const txt = S.streams.get(item.id) ?? item.text;
+      return `<div class="log-card is-coach"><div class="eyebrow brass" style="margin-bottom:4px">Claude</div><span data-stream-id="${item.id}">${esc(txt || 'Thinking…')}</span></div>`;
+    }
+    if (item.kind === 'hand') {
+      return `<div class="log-card is-system"><b class="${signCls(item.net)}">${esc(item.text)}</b>${item.lost_text ? ` · ${esc(item.lost_text)} given up` : ''}</div>`;
+    }
+    if (item.kind === 'quiz' && item.state === 'answered') {
+      return `<div class="log-card is-system"><b>${esc(item.skill)}:</b> ${esc(item.note ?? '')}</div>`;
+    }
+    return `<div class="log-card is-system">${esc(item.text ?? '')}</div>`;
+  }).join('');
+  return `<div class="feed-scroll" id="feed-scroll">${items || '<p class="dim">Coach log starts on your first decision.</p>'}</div>` + claudeStripHTML(view, null);
+}
+
+function drawSpectrum(view) {
+  const lastReview = view.last_review_id != null
+    ? view.feed.find((i) => i.id === view.last_review_id)
+    : null;
+  const naturalAutopsy = (view.phase === 'next' || view.phase === 'over' || (view.phase === 'bot' && lastReview)) && Boolean(lastReview);
+  const showAutopsy = Boolean(lastReview) && (S.spectrumTab === 'autopsy' || (S.spectrumTab === 'auto' && naturalAutopsy));
+  const hasPrevTab = view.phase === 'hero' && Boolean(lastReview);
+  const header = `
+    <div class="mod-head">
+      <span class="eyebrow">${S.spectrumTab === 'log' ? 'Coach & Session Log' : showAutopsy ? 'In-Place EV Spectrum Autopsy' : 'Decision Geometry Spectrum'}</span>
+      <div class="pill-toggle">
+        <button type="button" class="${S.spectrumTab === 'auto' ? 'is-on' : ''}" data-spectab="auto">${naturalAutopsy ? 'Autopsy' : 'Spectrum'}</button>
+        ${hasPrevTab ? `<button type="button" class="${S.spectrumTab === 'autopsy' ? 'is-on' : ''}" data-spectab="autopsy">Last Autopsy</button>` : ''}
+        <button type="button" class="${S.spectrumTab === 'log' ? 'is-on' : ''}" data-spectab="log">Coach Log</button>
+      </div>
+    </div>`;
+
+  if (S.spectrumTab === 'log') {
+    put('mod-spectrum', header + coachLogHTML(view));
+    const sc = $('feed-scroll');
+    if (sc) sc.scrollTop = sc.scrollHeight;
+    return;
+  }
+
+  // ---- STATE B: IN-PLACE POST-DECISION EV WATERFALL AUTOPSY ----
+  if (showAutopsy) {
+    const r = lastReview;
+    const badgeCls = r.grade === 'good' || r.grade === 'close' ? 'sage' : r.grade === 'inaccuracy' ? 'amber' : 'crimson';
+    const order = (row) => {
+      if (row.action_key === 'fold') return 0;
+      if (row.action_key === 'check' || row.action_key === 'call') return 1;
+      return 10 + (row.amount ?? 0);
+    };
+    const ordered = [...r.rows].sort((a, b) => order(a) - order(b));
+    const cols = ordered.map((row) => {
+      const h = evHeightPct(row.ev, r.rows);
+      const isBadYou = row.chosen && !row.best && (r.grade === 'mistake' || r.grade === 'blunder' || r.grade === 'inaccuracy');
+      const cls = [
+        row.best ? 'is-best' : '',
+        isBadYou ? 'is-you-mistake' : (row.chosen && row.best ? 'is-you-good' : row.chosen ? 'is-selected' : ''),
+      ].join(' ');
+      const topBadge = row.best && row.chosen ? '<span class="badge badge-sage">★ BEST · YOU</span>'
+        : row.best ? '<span class="badge badge-sage">★ BEST</span>'
+        : row.chosen ? `<span class="badge ${isBadYou ? 'badge-crimson' : 'badge-brass'}">YOU</span>` : '';
+      const evTxt = row.best ? 'BEST' : minus(row.gap_text ?? '');
+      const sub = row.folds != null
+        ? `Folds ${pct(row.folds)} · Eq ${pct(row.equity_called)}`
+        : (row.action_key === 'fold' ? 'Surrender pot' : `Eq ${pct(r.equity)}`);
+      return `<div class="spec-col ${cls}" data-col-kind="${row.action_key}">
+        <div class="spec-head"><span class="spec-title">${esc(row.name.replace(/ \(.*\)/, ''))}</span></div>
+        <div class="spec-meter-wrap">
+          <div style="text-align:center">${topBadge}</div>
+          <div class="spec-ev-label ${row.best ? 'pos' : isBadYou ? 'neg' : 'dim'}">${evTxt}</div>
+          <div class="spec-bar-stage"><div class="spec-bar" style="height:${h}%"></div></div>
+          <div class="spec-sub">${sub}</div>
+        </div>
+      </div>`;
+    }).join('');
+
+    const costCls = r.grade === 'close' ? 'dim' : r.grade === 'inaccuracy' ? 'cost' : 'neg';
+    const costLine = r.loss > 0
+      ? `<div class="autopsy-cost ${costCls}">−${esc(r.loss_text.replace(' of the pot', ' pot'))}<small>−${bb(r.loss_bb ?? 0)}</small></div>`
+      : `<div class="autopsy-cost pos">Optimal${r.run >= 3 ? `<small>×${r.run} streak</small>` : ''}</div>`;
+
+    const verdictTitle = r.points?.[0] ?? r.note ?? `${r.action} reviewed.`;
+    put('mod-spectrum', `${header}
+      <div class="autopsy-banner grade-${r.grade}">
+        <div>
+          <span class="badge badge-${badgeCls}">${esc(r.label.toUpperCase())}</span>
+          <p class="autopsy-headline">${esc(verdictTitle)}</p>
+          <div class="autopsy-meta">${esc(r.street)} · ${esc(r.headline)} · ${pct(r.equity)} eq vs ${esc(r.against)}</div>
+        </div>
+        ${costLine}
+      </div>
+      <div class="spectrum-grid">${cols}</div>
+      ${claudeStripHTML(view, r)}`);
+    return;
+  }
+
+  // ---- STATE A: HERO TO ACT (DECISION GEOMETRY / LIVE NUMBERS SPECTRUM) ----
+  const legal = view.legal;
+  if (view.phase === 'hero' && legal) {
     const r = legal.raise;
+    const calling = legal.to_call > 0;
+    const live = S.showNumbers && Boolean(view.spot?.rows?.length);
+    const spotRows = view.spot?.rows ?? [];
+
+    const columns = [];
+    // Passive column (Check or Call)
+    const passiveKey = calling ? 'call' : 'check';
+    const passiveRow = live ? findRowForAction(spotRows, passiveKey) : null;
+    columns.push({
+      kind: passiveKey,
+      title: calling ? 'Call' : 'Check',
+      kbd: 'C',
+      amtText: calling ? chips(legal.to_call) : '0bb',
+      geo1: calling ? `Needs ${pct(legal.pot_odds)} eq` : 'Free card',
+      geo2: calling ? `Into ${chips(legal.pot)}` : `SPR ${legal.stacks_to_pot.toFixed(1)}×`,
+      row: passiveRow,
+      act: passiveKey,
+    });
+
+    // Raise size preset columns
     if (r) {
       const amount = Math.min(Math.max(S.bet ?? r.min, r.min), r.max);
       S.bet = amount;
-      sizing = `<div class="presets" role="group" aria-label="Bet sizes">` +
-        r.presets.map((p, i) => `<button type="button" class="preset ${p.amount === amount ? 'is-on' : ''}" ` +
-          `data-amount="${p.amount}"><span>${p.label}</span><kbd>${i + 1}</kbd></button>`).join('') + `</div>` +
-        `<input type="range" id="bet-slider" min="${r.min}" max="${r.max}" step="${r.step}" value="${amount}" ` +
-        `aria-label="Bet size" aria-valuetext="${chips(amount)}" ${r.min === r.max ? 'disabled' : ''}>` +
-        `<label class="amount"><input type="number" id="bet-input" inputmode="decimal" step="0.5" ` +
-        `min="${r.min / view.bb}" max="${r.max / view.bb}" value="${amount / view.bb}" aria-label="Bet size in big blinds"><span>bb</span></label>`;
+      r.presets.forEach((p, idx) => {
+        const added = Math.max(0, p.amount - view.table.hero.bet);
+        const beFold = added / Math.max(1, legal.pot + added);
+        const newPot = legal.pot + added + Math.max(0, p.amount - legal.opp_commit);
+        const remStack = Math.max(0, Math.min(view.table.hero.stack - added, view.table.bot.stack - Math.max(0, p.amount - legal.opp_commit)));
+        const newSpr = (remStack / Math.max(1, newPot)).toFixed(1);
+        columns.push({
+          kind: 'raise',
+          title: p.label === 'All-in' ? 'All-in' : `${r.verb === 'Bet' ? 'Bet' : 'Raise'} ${p.label}`,
+          kbd: String(idx + 1),
+          amtText: chips(p.amount),
+          geo1: `Needs ${pct(beFold)} folds`,
+          geo2: p.amount >= r.max ? 'Jam' : `New SPR ${newSpr}×`,
+          amount: p.amount,
+          selected: p.amount === amount,
+          row: live ? findRowForAction(spotRows, 'raise', p.amount) : null,
+        });
+      });
     }
-    const calling = legal.to_call > 0;
-    const label = r ? raiseLabel(legal, S.bet) : null;
-    actions =
-      `<button type="button" class="act act-fold" data-act="fold" ${calling ? '' : 'disabled'}>` +
-        `<span class="act-main">Fold</span>${key('F')}</button>` +
-      `<button type="button" class="act act-call" data-act="${calling ? 'call' : 'check'}">` +
-        `<span class="act-main">${calling ? `Call ${chips(legal.to_call)}` : 'Check'}</span>` +
-        (legal.call_all_in && calling ? '<span class="act-sub">all-in</span>' : '') + `${key('C')}</button>` +
-      (r
-        ? `<button type="button" class="act act-raise" data-act="raise" id="raise-button">` +
-          `<span class="act-main" id="raise-main">${label.main}</span><span class="act-sub" id="raise-sub">${label.sub}</span>${key('R')}</button>`
-        : `<button type="button" class="act act-raise" disabled><span class="act-main">Raise</span></button>`);
-  } else if (phase === 'next') {
-    if (view.kind === 'drill') {
-      strip = `<div class="note">Compare your play with the options in the review.</div>`;
-      actions = `<button type="button" class="act act-next" data-do="next"><span class="act-main">` +
-        `${view.drill.index >= view.drill.spots ? 'Finish the drill' : 'Next spot'}</span>${key('Space')}</button>`;
-    } else {
-      const t = view.table;
-      const net = o.net / view.bb;
-      let text = o.winner === 'split' ? 'Split pot.'
-        : o.winner === 'hero' ? `You win ${bb(net)}.` : `You lose ${bb(-net)}.`;
-      if (o.showdown) text += ` You show ${esc(t.hero.rank)}; it shows ${esc(t.bot.rank)}.`;
-      else text += o.winner === 'hero' ? ' The opponent folded.' : ' You folded.';
-      if (!o.showdown && t.bot.cards) text += ` It had ${miniCards(t.bot.cards)}.`;
-      strip = `<div class="note ${sign(net)}">${text}</div>`;
-      actions = `<button type="button" class="act act-next" data-do="next"><span class="act-main">Next hand</span>${key('Space')}</button>`;
-    }
-  } else if (phase === 'over') {
-    strip = `<div class="note">${view.kind === 'drill' ? 'The drill is over.' : 'The session is over.'}</div>`;
-    actions = `<button type="button" class="act" data-do="report"><span class="act-main">Report</span></button>` +
-      `<button type="button" class="act act-next" data-do="${view.kind === 'drill' ? 'back' : 'new'}"><span class="act-main">` +
-      `${view.kind === 'drill' ? 'Back to the table' : 'New session'}</span></button>`;
-  } else {
-    strip = `<div class="note waiting">${phase === 'runout' ? 'All in: running out the board…' : 'The opponent is thinking…'}</div>`;
-    actions = `<button type="button" class="act act-fold" disabled><span class="act-main">Fold</span></button>` +
-      `<button type="button" class="act act-call" disabled><span class="act-main">Check</span></button>` +
-      `<button type="button" class="act act-raise" disabled><span class="act-main">Bet</span></button>`;
+
+    const colHTML = columns.map((col) => {
+      const isBest = live && col.row?.best;
+      const cls = [col.selected ? 'is-selected' : '', isBest ? 'is-best' : ''].join(' ');
+      const dataAttr = col.act ? `data-act="${col.act}"` : `data-amount="${col.amount}"`;
+      let inner;
+      if (live && col.row) {
+        const h = evHeightPct(col.row.ev, spotRows);
+        const evTxt = col.row.best ? '★ BEST' : minus(col.row.gap_text ?? '');
+        const sub = col.row.folds != null
+          ? `Folds ${pct(col.row.folds)} · Eq ${pct(col.row.equity_called)}`
+          : col.geo1;
+        inner = `<div class="spec-meter-wrap">
+          <div class="spec-ev-label ${col.row.best ? 'pos' : 'dim'}">${evTxt}</div>
+          <div class="spec-bar-stage"><div class="spec-bar" style="height:${h}%"></div></div>
+          <div class="spec-sub">${sub}</div>
+        </div>`;
+      } else {
+        const maskText = live ? 'Unpriced (&gt;2× pot)' : 'EV hidden · [N]';
+        inner = `<div class="spec-geo"><span>${col.geo1}</span><span class="muted">${col.geo2}</span></div>
+          ${view.mode !== 'off' ? `<div class="spec-mask">${maskText}</div>` : ''}`;
+      }
+      return `<button type="button" class="spec-col ${cls}" data-col-kind="${col.kind}" ${dataAttr}>
+        <div>
+          <div class="spec-head"><span class="spec-title">${esc(col.title)}</span><kbd>${col.kbd}</kbd></div>
+          <div class="spec-amt">${col.amtText}</div>
+        </div>
+        ${inner}
+      </button>`;
+    }).join('');
+
+    const rLabel = r ? raiseLabel(legal, S.bet) : null;
+    const slider = r
+      ? `<div class="slider-wrap">
+          <input type="range" id="bet-slider" min="${r.min}" max="${r.max}" step="${r.step}" value="${S.bet}" aria-label="Bet size" ${r.min === r.max ? 'disabled' : ''}>
+          <label class="bb-input"><input type="number" id="bet-input" inputmode="decimal" step="0.5" min="${r.min / view.bb}" max="${r.max / view.bb}" value="${S.bet / view.bb}" aria-label="Big blinds"><span>bb</span></label>
+        </div>`
+      : '';
+
+    const commit = `<div class="commit-bar">
+      ${slider}
+      <button type="button" class="act-btn" data-act="fold" ${calling ? '' : 'disabled'}>Fold <kbd>F</kbd></button>
+      <button type="button" class="act-btn act-call" data-act="${passiveKey}">${calling ? `Call ${chips(legal.to_call)}` : 'Check'} <kbd>C</kbd></button>
+      ${r
+        ? `<button type="button" class="act-btn act-raise" data-act="raise" id="raise-button"><span id="raise-main">${rLabel.main}</span>${rLabel.sub ? ` <span class="mono" style="font-size:11px;opacity:0.75" id="raise-sub">· ${rLabel.sub}</span>` : '<span id="raise-sub"></span>'} <kbd>R</kbd></button>`
+        : ''}
+    </div>`;
+
+    const whisper = lastReview
+      ? `<button type="button" class="last-whisper" data-spectab="autopsy">
+          <span class="last-whisper-main"><span class="badge badge-${lastReview.grade === 'good' || lastReview.grade === 'close' ? 'sage' : lastReview.grade === 'inaccuracy' ? 'amber' : 'crimson'}">${esc(lastReview.label)}</span>` +
+          `<span>${esc(lastReview.street)}: ${esc(lastReview.action)}${lastReview.loss > 0 ? ` (−${esc(lastReview.loss_text.replace(' of the pot', ' pot'))})` : ''}</span></span>
+          <span class="mono">Inspect <kbd>D</kbd></span>
+        </button>`
+      : '';
+
+    put('mod-spectrum', `${header}${whisper}${socraticHTML(view)}<div class="spectrum-grid">${colHTML}</div>${commit}`);
+    syncSlider();
+    return;
   }
-  const quiet = phase === 'hero' && !S.showNumbers;
-  put('dock', `<div class="strip ${quiet ? 'is-quiet' : ''}">${strip}</div><div class="sizing ${sizing ? '' : 'is-empty'}">${sizing}</div>` +
-    `<div class="actions">${actions}</div>`);
-  syncSlider();
+
+  // ---- WAITING / RUNOUT / END WITHOUT REVIEW ----
+  const msg = view.phase === 'runout' ? 'All-in — running out the remaining cards…'
+    : view.phase === 'bot' ? 'Opponent is acting…'
+    : view.phase === 'over' ? 'Session complete. Inspect the report or start a new session.'
+    : 'Hand complete. Deal the next hand when ready.';
+  put('mod-spectrum', `${header}<div class="loading"><div class="spinner" ${view.phase === 'bot' || view.phase === 'runout' ? '' : 'hidden'}></div><p>${msg}</p></div>`);
 }
 
-/** Moves the chosen bet without redrawing the dock, so a drag is not cut off. */
 function setBet(amount, from) {
+  if (!Number.isFinite(amount)) return;
   const legal = S.view?.legal;
   if (!legal?.raise) return;
   const r = legal.raise;
   amount = Math.min(Math.max(Math.round(amount), r.min), r.max);
   S.bet = amount;
-  const label = raiseLabel(legal, amount);
-  $('raise-main').textContent = label.main;
-  $('raise-sub').textContent = label.sub;
-  if (from !== 'slider') $('bet-slider').value = amount;
-  if (from !== 'input') $('bet-input').value = amount / S.view.bb;
-  $('bet-slider').setAttribute('aria-valuetext', chips(amount));
-  for (const b of document.querySelectorAll('.preset')) b.classList.toggle('is-on', Number(b.dataset.amount) === amount);
-  S.drawn.sections.dock = null;
+  const lbl = raiseLabel(legal, amount);
+  const main = $('raise-main');
+  const sub = $('raise-sub');
+  if (main) main.textContent = lbl.main;
+  if (sub) sub.textContent = lbl.sub ? ` · ${lbl.sub}` : '';
+  if (from !== 'slider' && $('bet-slider')) $('bet-slider').value = amount;
+  if (from !== 'input' && $('bet-input')) $('bet-input').value = amount / S.view.bb;
+  for (const col of document.querySelectorAll('.spec-col[data-amount]')) {
+    col.classList.toggle('is-selected', Number(col.dataset.amount) === amount);
+  }
+  S.drawn.sections['mod-spectrum'] = null;
   syncSlider();
 }
 
@@ -500,287 +932,511 @@ function syncSlider() {
   slider.style.setProperty('--fill', max > min ? `${((slider.value - min) / (max - min)) * 100}%` : '100%');
 }
 
-// ---- the coach's feed -----------------------------------------------------
-
-function reviewHTML(item, open) {
-  const chosen = item.rows.find((r) => r.chosen);
-  const other = item.rows.find((r) => !r.chosen);
-  // The cost is in the title; the line names the best play, or when you
-  // found it, how far behind the next one was.
-  let line = esc(item.action);
-  if (other && chosen && !item.note) {
-    line += chosen.best
-      ? ` <span class="dim">· next: ${esc(other.name.toLowerCase())} ${minus(other.gap_text)}</span>`
-      : ` <span class="dim">· best: ${esc(other.name.toLowerCase())}</span>`;
-  }
-  const evs = item.rows.map((r) => r.ev);
-  const [lo, hi] = [Math.min(0, ...evs), Math.max(0, ...evs)];
-  const span = hi - lo || 1;
-  const zero = ((0 - lo) / span) * 100;
-  let rows = item.rows.filter((r, i) => i < 5 || r.chosen).map((r) => {
-    const at = ((r.ev - lo) / span) * 100;
-    const tag = r.best && r.chosen ? '<span class="tag tag-best">★ you</span>'
-      : r.best ? '<span class="tag tag-best">★ best</span>' : r.chosen ? '<span class="tag tag-you">you</span>' : '';
-    const sub = r.folds != null
-      ? `<span class="opt-sub">it folds ${pct(r.folds)} · you have ${pct(r.equity_called)} when called</span>` : '';
-    return `<li class="opt ${r.chosen ? 'is-chosen' : ''} ${r.best ? 'is-best' : ''}">` +
-      `<span class="opt-name">${esc(r.name)}${tag}</span>` +
-      `<span class="opt-bar" aria-hidden="true"><i style="left:${Math.min(at, zero)}%;width:${Math.abs(at - zero)}%"></i>` +
-      `<u style="left:${zero}%"></u></span>` +
-      `<span class="opt-ev">${r.gap_text ? esc(r.gap_text.replace('-', '−')) : ''}</span>${sub}</li>`;
-  }).join('');
-  if (item.note) rows = '';
-  const body = `<p class="headline">${esc(item.headline)} · <b>${pct(item.equity)}</b> vs ${esc(item.against)}</p>` +
-    (item.note ? `<p>${esc(item.note)}</p>` : `<ol class="opts" aria-label="Options, best first">${rows}</ol>`) +
-    (item.points.length ? `<ul class="points">${item.points.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>` : '');
-  return `<article class="item review grade-${item.grade} ${open ? 'is-open' : ''}" data-id="${item.id}">
-    <button type="button" class="review-head" data-toggle="${item.id}" aria-expanded="${open}">
-      <span class="grade-icon" aria-hidden="true">${GRADE_ICON[item.grade]}</span>
-      <span class="review-title"><span class="review-grade">${esc(item.label)}` +
-        (item.run >= 3 ? ` <span class="streak" title="Sound decisions in a row">×${item.run}</span>` : '') +
-        (item.loss > 0 ? ` <span class="review-cost">${esc(item.loss_text)} given up</span>` : '') + `</span>
-        <span class="review-line">${line}</span></span>
-      <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
-    </button>
-    <div class="review-body">${body}</div>
-  </article>`;
-}
-
-function quizHTML(item) {
-  const open = item.state === 'open';
-  const answers = item.choices.map((choice, i) => {
-    let cls = '';
-    if (!open) {
-      if (i === item.right) cls = 'is-right';
-      else if (i === item.choice) cls = item.right == null ? 'is-picked' : 'is-wrong';
-    }
-    return `<button type="button" class="answer ${cls}" data-answer="${i}" ${open ? '' : 'disabled'}>` +
-      `<kbd>${i + 1}</kbd><span>${esc(choice)}</span></button>`;
-  }).join('');
-  const verdict = { good: '✓ Right.', close: '≈ Close.', inaccuracy: '✗ Not quite.', note: '' }[item.grade] ?? '';
-  return `<article class="item quiz ${open ? 'is-open' : `grade-${item.grade}`}" data-id="${item.id}">
-    <header><span class="eyebrow">Coach asks</span><span class="skill">${esc(item.skill)}</span>` +
-      (open ? `<button type="button" class="skip" data-do="skip" title="Skip (Esc)">Skip</button>` : '') + `</header>
-    <p class="question">${esc(item.text)}</p>
-    <div class="answers n${item.choices.length}">${answers}</div>` +
-    (open ? '' : `<p class="verdict"><b>${verdict}</b> ${esc(item.note ?? '')}</p>`) + `
-  </article>`;
-}
-
-function itemHTML(item) {
-  switch (item.kind) {
-    case 'review': {
-      const open = S.toggled.has(item.id) ? S.toggled.get(item.id) : item.detail === 'full';
-      return reviewHTML(item, open);
-    }
-    case 'quiz': return quizHTML(item);
-    case 'hand': return `<div class="item hand-end" data-id="${item.id}"><span class="hand-text ${sign(item.net)}">${esc(item.text)}</span>` +
-      `<span class="dots">${item.grades.map((g) => `<i class="dot grade-${g}" title="${g}"></i>`).join('')}</span>` +
-      (item.grades.length ? `<span class="dim">${item.lost_text ? `${esc(item.lost_text)} given up` : 'nothing given up'}</span>` : '') + `</div>`;
-    case 'divider': return `<div class="item hand-end" data-id="${item.id}"><span class="hand-text">${esc(item.text)}</span></div>`;
-    case 'you': return `<div class="item bubble you" data-id="${item.id}">${esc(item.text)}</div>`;
-    case 'coach': {
-      const text = S.streams.get(item.id) ?? item.text;
-      return `<div class="item bubble coach ${item.pending && !text ? 'is-pending' : ''}" data-id="${item.id}">` +
-        `<span class="eyebrow">Claude</span>${text ? esc(text) : '<span class="thinking"><i>.</i><i>.</i><i>.</i></span>'}</div>`;
-    }
-    default: return `<p class="item system" data-id="${item.id}">${esc(item.text)}</p>`;
-  }
-}
-
-function drawFeed(view) {
-  const feed = $('feed');
-  const drawn = S.drawn.feed;
-  const pinned = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
-  const ids = new Set(view.feed.map((i) => i.id));
-  let added = null;
-  for (const [id, entry] of drawn) {
-    if (!ids.has(id)) {
-      entry.el.remove();
-      drawn.delete(id);
-    }
-  }
-  for (const item of view.feed) {
-    const html = itemHTML(item);
-    const old = drawn.get(item.id);
-    if (old?.html === html) continue;
-    const holder = document.createElement('template');
-    holder.innerHTML = html.trim();
-    const el = holder.content.firstElementChild;
-    if (old) {
-      old.el.replaceWith(el);
-    } else {
-      el.classList.add('is-new');
-      feed.append(el);
-      added = item;
-    }
-    drawn.set(item.id, { html, el });
-  }
-  if (added || pinned) feed.scrollTop = feed.scrollHeight;
-  if (added && app.dataset.tab !== 'coach' && narrow.matches) {
-    const urgent = added.kind === 'quiz' || (added.kind === 'review' && added.detail === 'full');
-    if (urgent) setTab('coach');
-    else $('coach-dot').hidden = false;
-  }
-  $('ask').hidden = view.mode === 'off';
-  $('ask').classList.toggle('no-key', !S.settings.apiKey);
-  $('ask-input').placeholder = S.settings.apiKey ? 'Ask the coach…' : 'Ask the coach… (set up Claude first)';
-}
-
-// ---- panels ---------------------------------------------------------------
-
-function profileBar(read) {
-  if (!read) return '';
-  const parts = [['strong', read.strong], ['medium', read.medium], ['draws', read.draws], ['weak', read.weak]];
-  return `<div class="profile" role="img" aria-label="${parts.map(([n, x]) => `${n} ${pct(x)}`).join(', ')}">` +
-    parts.map(([n, x]) => `<i class="p-${n}" style="flex:${Math.max(x, 0.0001)}"></i>`).join('') + `</div>` +
-    `<div class="legend">${parts.map(([n, x]) => `<span><i class="p-${n}"></i>${n} <b>${pct(x)}</b></span>`).join('')}</div>`;
-}
+// ---- Lower Right: Action-Linked 13×13 Range Anatomy -----------------------
 
 function drawRange(view) {
-  const live = S.showNumbers || view.phase === 'next' || view.phase === 'over' || view.mode === 'off';
+  if (view.mode === 'off') {
+    put('mod-range', `
+      <div class="mod-head">
+        <span class="eyebrow">Villain Range Anatomy</span>
+        <span class="badge">Coach Off</span>
+      </div>
+      <div class="loading"><p class="dim">Coach is off — just the cards. Switch mode above to inspect Bayesian ranges.</p></div>`);
+    return;
+  }
+  const live = S.showNumbers || view.phase === 'next' || view.phase === 'over';
+  const hasResp = Boolean(view.grid.response) && (live || view.phase === 'bot');
+  const respMode = hasResp && (S.rangeTab === 'response' || (S.rangeTab === 'auto' && view.phase !== 'hero'));
   const grid = live ? view.grid.now : view.grid.last;
   const read = live ? (view.spot?.read ?? view.last_read) : view.last_read;
-  let caption;
-  if (!grid) caption = view.mode === 'teach' ? 'Shown once you act, so it never answers a question for you.' : 'Shown once you act.';
-  else if (view.phase === 'next' && view.kind === 'play') caption = 'What it could hold at the end of the hand.';
-  else if (live) caption = 'What it can hold right now, after everything it has done.';
-  else caption = 'As of your last decision. Peek shows it live.';
-  const flat = !grid || grid.every((w) => w > 0.97);
+  const combos = live ? (view.grid.combos ?? 0) : (view.grid.last_combos ?? 0);
+
   let cells = '';
   for (let r = 0; r < 13; r++) {
     for (let c = 0; c < 13; c++) {
+      const idx = r * 13 + c;
       const name = r === c ? RANKS[r] + RANKS[c] : c > r ? `${RANKS[r]}${RANKS[c]}s` : `${RANKS[c]}${RANKS[r]}o`;
-      const w = grid ? grid[r * 13 + c] : 0;
-      const hero = r * 13 + c === view.grid.hero;
-      cells += `<span class="cell ${hero ? 'is-hero' : ''} ${r === c ? 'is-pair' : ''}" style="--w:${grid ? w : 0}" ` +
-        `title="${name}${grid ? `: ${w >= 0.995 ? 'among its likeliest hands' : `${pct(w)} as likely as its likeliest`}` : ''}${hero ? ' · your hand' : ''}">${name}</span>`;
+      const hero = idx === view.grid.hero;
+      if (respMode) {
+        const [f, cl, rs] = view.grid.response.cells[idx];
+        const w = view.grid.last?.[idx] ?? 0;
+        let cls = 'is-resp-fold';
+        if (w < 0.03) cls = '';
+        else if (rs >= f && rs >= cl && rs > 0.15) cls = 'is-resp-raise';
+        else if (cl >= f && cl > 0.15) cls = 'is-resp-call';
+        const tip = `${name} · Fold ${pct(f)} / Call ${pct(cl)} / Raise ${pct(rs)}${hero ? ' · YOUR HAND' : ''}`;
+        cells += `<span class="cell ${cls} ${hero ? 'is-hero' : ''}" style="--w:${w};--rc:${cl};--rr:${rs}" title="${tip}">${name}</span>`;
+      } else {
+        const w = grid ? grid[idx] : 0;
+        const hi = w > 0.55 ? 'is-hi' : '';
+        const tip = `${name}${grid ? ` · ${pct(w)} relative weight` : ''}${hero ? ' · YOUR HAND' : ''}`;
+        cells += `<span class="cell ${hi} ${hero ? 'is-hero' : ''}" style="--w:${w}" title="${tip}">${name}</span>`;
+      }
     }
   }
-  put('range', `<h3>Its likely hands <span class="h-note">${grid && flat ? 'any two cards so far' : ''}</span></h3>
-    <div class="grid ${grid ? '' : 'is-off'}" role="img" aria-label="The 169 starting hands, lit by how likely the opponent is to hold each">${cells}</div>
-    <div class="grid-key"><span>unlikely</span><i></i><span>likely</span><span class="key-hero"><i></i>your hand</span></div>
-    ${profileBar(read)}
-    <p class="caption">${caption}</p>`);
-}
 
-function gauge(label, share, note = '') {
-  if (share == null) {
-    return `<div class="gauge is-empty"><span class="gauge-label">${label}</span><span class="gauge-bar"></span><span class="gauge-value">–</span></div>`;
+  let sidebar = '';
+  if (respMode) {
+    const resp = view.grid.response;
+    sidebar = `
+      <div class="profile-bar">
+        <i class="p-fold" style="flex:${Math.max(resp.fold, 0.001)}"></i>
+        <i class="p-call" style="flex:${Math.max(resp.call, 0.001)}"></i>
+        <i class="p-raise" style="flex:${Math.max(resp.raise, 0.001)}"></i>
+      </div>
+      <div class="bucket-card"><div class="bucket-top"><span class="bucket-label"><i class="bucket-dot p-fold"></i>Folds</span><span class="bucket-combos">${pct(resp.fold)}</span></div><div class="bucket-sub">Weak floats &amp; air that surrender</div></div>
+      <div class="bucket-card"><div class="bucket-top"><span class="bucket-label"><i class="bucket-dot p-call"></i>Calls</span><span class="bucket-combos">${pct(resp.call)}</span></div><div class="bucket-sub">Made pairs, draws &amp; bluff-catchers</div></div>
+      <div class="bucket-card"><div class="bucket-top"><span class="bucket-label"><i class="bucket-dot p-raise"></i>Raises</span><span class="bucket-combos">${pct(resp.raise)}</span></div><div class="bucket-sub">Top value &amp; aggressive counters</div></div>
+      <div class="note-box">Color-coded by villain's exact Bayesian mix facing ${chips(resp.amount)}.</div>`;
+  } else if (read) {
+    const buckets = [
+      ['Strong', 'p-strong', read.strong, 'Two pair+, sets, top strength'],
+      ['Medium', 'p-medium', read.medium, 'One-pair & showdown hands'],
+      ['Draws', 'p-draws', read.draws, 'Flush & straight draws'],
+      ['Weak', 'p-weak', read.weak, 'High-card floats & air'],
+    ];
+    sidebar = `
+      <div class="profile-bar">${buckets.map(([, cls, v]) => `<i class="${cls}" style="flex:${Math.max(v, 0.001)}"></i>`).join('')}</div>
+      ${buckets.map(([name, cls, v, desc]) => `
+        <div class="bucket-card">
+          <div class="bucket-top"><span class="bucket-label"><i class="bucket-dot ${cls}"></i>${name} · ${pct(v)}</span><span class="bucket-combos">${Math.round(v * combos)} combos</span></div>
+          <div class="bucket-sub">${desc}</div>
+        </div>`).join('')}
+      <div class="note-box">${live ? 'Live posterior after every opponent action.' : 'Lagged 1 action so it never spoils a question. Press N to peek live.'}</div>`;
+  } else {
+    sidebar = `<div class="note-box">${grid ? 'Any two cards are still equally likely before the opponent acts.' : 'Range unlocks once you act or press N to peek.'}</div>`;
   }
-  return `<div class="gauge"><span class="gauge-label">${label}</span>` +
-    `<span class="gauge-bar"><i style="width:${share * 100}%"></i></span><span class="gauge-value">${note || pct(share)}</span></div>`;
+
+  const toggle = hasResp
+    ? `<div class="pill-toggle">
+        <button type="button" class="${!respMode ? 'is-on' : ''}" data-rangetab="likelihood">Range</button>
+        <button type="button" class="${respMode ? 'is-on' : ''}" data-rangetab="response">vs ${chips(view.grid.response.amount)}</button>
+      </div>`
+    : `<span class="badge ${live ? 'badge-steel' : ''}">${live ? 'Live · N' : 'Lagged · N to peek'}</span>`;
+
+  put('mod-range', `
+    <div class="mod-head">
+      <span class="eyebrow">${respMode ? `Villain Response vs ${chips(view.grid.response.amount)}` : `Villain Range Anatomy · ${combos} Combos`}</span>
+      ${toggle}
+    </div>
+    <div class="range-split">
+      <div class="matrix-wrap">
+        <div class="matrix ${grid || respMode ? '' : 'is-off'}" role="img" aria-label="13 by 13 starting hand range matrix">${cells}</div>
+      </div>
+      <div class="range-sidebar">${sidebar}</div>
+    </div>`);
 }
 
-function drawOpponent(view) {
-  const o = view.opponent;
-  const seen = o.seen;
-  let html = `<h3>Opponent <span class="h-note">${esc(o.label)}</span></h3>`;
-  if (o.hidden) {
-    html += `<p class="lead">${seen.read ? `Looks ${esc(seen.read)}.`
-      : `Unknown. A read needs about 12 hands (${seen.hands} so far).`}</p>`;
-    if (o.guess) html += `<p class="kv"><span>Your guess</span><b class="gold">${esc(o.guess)}</b></p>`;
-  } else if (o.blurb) {
-    html += `<p class="lead">${esc(o.blurb)}</p><p class="counter"><b>Beat it:</b> ${esc(o.counter)}</p>`;
+// ---- Lifetime History Analytics (IndexedDB) -------------------------------
+
+function lifetime(filterKey = null) {
+  const recent = S.history.slice(-DRILL_FROM);
+  const bigBlind = S.info.big_blind;
+  const leaks = new Map();
+  const streetLost = { Preflop: 0, Flop: 0, Turn: 0, River: 0 };
+  const grades = { good: 0, close: 0, inaccuracy: 0, mistake: 0, blunder: 0 };
+  const spots = [];
+  let decisions = 0;
+  let lost = 0;
+
+  const activeMysterySid = S.view?.opponent?.hidden ? S.view.sid : null;
+  for (const entry of recent) {
+    const maskedMystery = Boolean(activeMysterySid && entry.sid === activeMysterySid);
+    entry.dec.forEach((d, i) => {
+      decisions++;
+      lost += d.loss;
+      if (streetLost[d.street] != null) streetLost[d.street] += d.loss / bigBlind;
+      const gKey = S.info.grades[d.grade];
+      if (grades[gKey] != null) grades[gKey]++;
+      if (d.leak == null) return;
+      const key = `${d.street}:${d.leak}`;
+      const line = leaks.get(key) ?? { key, street: d.street, ...S.info.leaks[d.leak], count: 0, loss: 0 };
+      line.count++;
+      line.loss += d.loss / bigBlind;
+      leaks.set(key, line);
+      // Do not spoil an active Mystery session's hidden archetype in the drill queue.
+      if (!maskedMystery && entry.dec.length === entry.mine && (!filterKey || filterKey === key)) {
+        let parsed = null;
+        try { parsed = JSON.parse(entry.rec); } catch { /* ignore */ }
+        spots.push({
+          rec: entry.rec, i, loss: d.loss / bigBlind, street: d.street,
+          grade: gKey, key,
+          hero: parsed?.hole?.[parsed.hero ?? 0] ?? [],
+          board: parsed?.board?.slice(0, d.street === 'Preflop' ? 0 : d.street === 'Flop' ? 3 : d.street === 'Turn' ? 4 : 5) ?? [],
+          opponent: parsed?.opponent ?? 'bot',
+        });
+      }
+    });
   }
-  if (seen) {
-    html += `<div class="gauges bot">` +
-      gauge('Plays hands', seen.plays) + gauge('Raises preflop', seen.raises) +
-      gauge('Folds to bets', seen.folds) + gauge('Bets, not calls', seen.aggression) + `</div>` +
-      `<p class="caption">${seen.hands ? `Seen over ${plural(seen.hands, 'hand')}.` : 'Nothing seen yet.'}</p>`;
+  spots.sort((a, b) => b.loss - a.loss);
+  const sound = grades.good + grades.close;
+  return {
+    hands: recent.length,
+    decisions,
+    lost: lost / bigBlind,
+    per100: recent.length ? (lost / bigBlind) / recent.length * 100 : 0,
+    soundRate: decisions ? sound / decisions : 0,
+    grades,
+    streetLost,
+    leaks: [...leaks.values()].sort((a, b) => b.loss - a.loss),
+    spots: spots.slice(0, DRILL_SPOTS),
+  };
+}
+
+// ---- SPACE 2: TRAINING HUB ------------------------------------------------
+
+function trajectorySVG(history) {
+  const recent = history.slice(-120);
+  if (recent.length < 3) {
+    return '<p class="dim" style="margin:24px 0">Play at least 3 hands to plot your True Edge (Mistake Cost) against Card Luck (Result).</p>';
   }
-  if (o.hidden && S.info) {
-    html += `<h4>It is one of</h4><dl class="kinds">` + S.info.styles.map((s) => {
-      const trait = (s.blurb.split(': ')[1] ?? s.blurb).replace(/\.$/, '');
-      return `<dt>${esc(s.name)}</dt><dd>${esc(trait)}</dd>`;
-    }).join('') + `</dl>`;
-  }
-  put('opponent', html);
+  const bbSize = S.info.big_blind;
+  let cumRes = 0;
+  let cumLoss = 0;
+  const resPts = [];
+  const costPts = [];
+  recent.forEach((e, idx) => {
+    try {
+      const rec = JSON.parse(e.rec);
+      cumRes += (rec.net?.[rec.hero ?? 0] ?? 0) / bbSize;
+    } catch { /* skip */ }
+    cumLoss += e.dec.reduce((s, d) => s + d.loss / bbSize, 0);
+    resPts.push(cumRes);
+    costPts.push((cumLoss / (idx + 1)) * 100);
+  });
+  const W = 520, H = 148, pad = 14;
+  const norm = (arr) => {
+    const lo = Math.min(...arr), hi = Math.max(...arr), span = hi - lo || 1;
+    return arr.map((v, i) => `${(pad + (i / (arr.length - 1)) * (W - 2 * pad)).toFixed(1)},${(pad + (1 - (v - lo) / span) * (H - 2 * pad)).toFixed(1)}`).join(' ');
+  };
+  return `<svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+    <line x1="${pad}" y1="${H / 2}" x2="${W - pad}" y2="${H / 2}" stroke="rgba(255,255,255,0.06)" stroke-dasharray="4 4"/>
+    <polyline fill="none" stroke="rgba(52,168,118,0.45)" stroke-width="1.6" points="${norm(resPts)}"/>
+    <polyline fill="none" stroke="#D4A853" stroke-width="2.4" points="${norm(costPts)}"/>
+  </svg>
+  <div class="mod-head" style="margin:6px 0 0">
+    <span class="mono" style="font-size:11px;color:var(--brass)">— Mistake Cost: ${Math.round(costPts.at(-1))} bb/100</span>
+    <span class="mono" style="font-size:11px;color:var(--sage)">— Actual Result: ${bb(resPts.at(-1), true)} (${recent.length}h)</span>
+  </div>`;
 }
 
-function drawLog(view) {
-  const lines = view.table.log.map((line) => {
-    const at = line.indexOf(':');
-    return `<li><b>${esc(line.slice(0, at))}</b>${esc(line.slice(at + 1)) || ' <span class="dim">…</span>'}</li>`;
-  }).join('');
-  put('hand-log', `<h3>This hand <span class="h-note">${view.kind === 'drill' ? `from hand ${view.hand_no}` : `hand ${view.hand_no}`}</span></h3><ol class="log">${lines}</ol>`);
-}
-
-function sparkline(totals) {
-  const values = [0, ...totals];
-  const [lo, hi] = [Math.min(...values), Math.max(...values)];
-  const span = hi - lo || 1;
-  const [w, h] = [300, 56];
-  const x = (i) => (i / (values.length - 1)) * w;
-  const y = (v) => 3 + (1 - (v - lo) / span) * (h - 6);
-  const line = values.map((v, i) => `${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
-  const last = values[values.length - 1];
-  return `<svg class="spark ${sign(last)}" viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" role="img" ` +
-    `aria-label="Your result hand by hand, from ${bb(lo)} to ${bb(hi)}">` +
-    `<line class="zero" x1="0" x2="${w}" y1="${y(0).toFixed(1)}" y2="${y(0).toFixed(1)}"/>` +
-    `<polygon class="area" points="0,${y(0).toFixed(1)} ${line} ${w},${y(0).toFixed(1)}"/>` +
-    `<polyline class="line" points="${line}"/></svg>` +
-    `<div class="spark-axis"><span>hand 1</span><span>low ${bb(lo)} · high ${bb(hi)}</span><span>hand ${totals.length}</span></div>`;
-}
-
-function gradeBar(grades) {
-  const total = GRADE_NAMES.reduce((sum, [g]) => sum + grades[g], 0);
-  if (!total) return '';
-  return `<div class="gradebar" role="img" aria-label="Decisions by grade">` +
-    GRADE_NAMES.map(([g]) => (grades[g] ? `<i class="grade-${g}" style="flex:${grades[g]}"></i>` : '')).join('') + `</div>` +
-    `<div class="legend">${GRADE_NAMES.filter(([g]) => grades[g]).map(([g, one, many]) =>
-      `<span><i class="grade-${g}"></i><b>${grades[g]}</b> ${grades[g] === 1 ? one : many}</span>`).join('')}</div>`;
-}
-
-function leaksHTML(leaks) {
-  return `<ol class="leaks">${leaks.map((l) => `<li><span class="leak-name">${esc(l.label)} on the ${esc(l.street)}</span>` +
-    `<span class="leak-cost">${l.count}× · ${bb(l.loss)}</span><p>${esc(l.tip)}</p></li>`).join('')}</ol>`;
-}
-
-function skillsHTML(skills) {
-  return `<div class="gauges skill">${skills.map((s) => gauge(s.name, s.right / s.asked, `${s.right}/${s.asked}`)).join('')}</div>`;
-}
-
-function drawSession(view) {
-  if (view.kind !== 'play') {
-    const d = view.drill;
-    put('session', `<h3>Drill</h3><p class="lead">Spot ${d.index} of ${d.spots} · ${d.correct} played well.</p>
-      <p class="caption">These are the decisions that cost you most in your last ${DRILL_FROM} hands. A spot counts as played well within a tenth of a big blind of the best option.</p>`);
-    put('past', '');
-    return;
-  }
+function drawHub(view) {
+  const all = lifetime();
   const s = view.session;
-  let html = `<h3>Session</h3>
-    <div class="headline-stat"><span class="big ${sign(s.result)}">${bb(s.result, true)}</span>
-      <span class="dim">after ${plural(s.hands, 'hand')}</span></div>`;
-  if (s.totals.length >= 2) html += sparkline(s.totals);
-  if (s.reviewed > 0) {
-    html += `<h4>Mistakes cost</h4><div class="headline-stat"><span class="big cost">${bb(s.given_up)}</span>` +
-      `<span class="dim">${s.per_100 != null ? `${Math.round(s.per_100)}bb per 100 hands` : ''}</span></div>` +
-      `<p class="caption">This, not the result, measures how you played.</p>` + gradeBar(s.grades);
-    if (s.run >= 3) html += `<p class="kv"><span>Run</span><b class="pos">${s.run} sound decisions in a row</b></p>`;
-    if (s.leaks.length) {
-      const worst = Math.max(...s.by_street.map((x) => x.lost));
-      html += `<h4>Where it goes</h4><div class="gauges cost">` +
-        s.by_street.map((x) => gauge(x.street, worst ? x.lost / worst : 0, bb(x.lost))).join('') + `</div>` +
-        `<h4>Work on</h4>${leaksHTML(s.leaks.slice(0, 2))}`;
-    }
-  } else if (view.mode !== 'off') {
-    html += `<p class="caption">Once you have made a few decisions, this shows what your mistakes cost and where.</p>`;
-  }
-  if (s.skills.length) html += `<h4>Questions</h4>${skillsHTML(s.skills)}`;
-  put('session', html);
+  const topLeak = all.leaks[0];
+  const opp = view.opponent.hidden ? 'Mystery ?' : cap(view.opponent.label);
+  const skills = s?.skills ?? [];
 
-  const rows = s.past.map((p) => `<li><span class="past-no">${p.no}</span>` +
-    `<span class="past-cards">${miniCards(p.cards)}</span><span class="seatpos ${p.button ? 'is-btn' : ''}">${p.button ? 'BTN' : 'BB'}</span>` +
-    `<span class="dots">${p.grades.map((g) => `<i class="dot grade-${g}" title="${g}"></i>`).join('')}</span>` +
-    `<span class="past-shown">${p.shown ? `vs ${miniCards(p.shown)}` : ''}</span>` +
-    `<span class="past-net ${sign(p.net)}">${bb(p.net, true)}</span></li>`).join('');
-  put('past', `<h3>Earlier hands</h3>${rows ? `<ol class="past">${rows}</ol>`
-    : '<p class="caption">Finished hands are listed here: your cards, your seat, a dot for each decision and the result.</p>'}`);
+  put('view-hub', `
+    <div class="page-head">
+      <div>
+        <h1>Training Command Center</h1>
+        <p>100% local Rust/WASM Bayesian engine · your hands never leave this device.</p>
+      </div>
+      <div class="page-actions">
+        <span class="badge badge-sage">● Local WASM · Offline Ready</span>
+        <button type="button" class="btn btn-primary" data-do="new">New Session →</button>
+      </div>
+    </div>
+
+    <div class="grid-hero">
+      <section class="hero-resume">
+        <div class="mod-head" style="margin:0">
+          <span class="eyebrow brass">In Progress · Hand ${view.hand_no} · ${esc(opp)}</span>
+          <span class="badge">${Math.round(view.stack / view.bb)}bb · ${cap(view.mode)}</span>
+        </div>
+        <div>
+          <h2>Continue vs. ${esc(opp)}</h2>
+          <div style="display:flex;align-items:center;gap:12px;margin-top:12px;flex-wrap:wrap">
+            <span><span class="eyebrow" style="margin-right:6px">Hero</span>${miniCards(view.table.hero.cards)}</span>
+            ${view.table.board.length ? `<span><span class="eyebrow" style="margin-right:6px">${esc(view.table.street)}</span>${miniCards(view.table.board)}</span>` : ''}
+            <span class="mono dim">Pot ${chips(view.table.pot)}</span>
+          </div>
+        </div>
+        <div class="mod-head" style="margin:0;flex-wrap:wrap">
+          <div class="mono" style="font-size:12px">
+            ${s ? `Mistake Cost <b class="cost">${bb(s.given_up)}</b> · Result <b class="${signCls(s.result)}">${bb(s.result, true)}</b>` : 'Active Drill'}
+            ${view.opponent.guess ? ` · Read: <b class="brass">${esc(cap(view.opponent.guess))}</b>` : ''}
+          </div>
+          <div class="page-actions">
+            ${view.kind === 'play' && view.phase !== 'over' ? '<button type="button" class="btn btn-sm" data-do="end">End &amp; Reveal</button>' : ''}
+            <button type="button" class="btn btn-primary btn-sm" data-nav="table">Resume Hand ${view.hand_no} →</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="hero-leak">
+        <span class="eyebrow" style="color:#F08A87">Priority Leak · Last ${all.hands} Hands</span>
+        <div>
+          <h2>${topLeak ? esc(topLeak.label) : 'No recurring leaks yet'}</h2>
+          <p class="mono" style="margin:6px 0;font-size:13px">${topLeak
+            ? `<b class="neg">−${bb(topLeak.loss)}</b> across <b>${topLeak.count} ${esc(topLeak.street)} spots</b>`
+            : 'Finish a few coached hands to surface your costliest leaks.'}</p>
+          <p class="dim" style="font-size:12.5px;margin:0">${topLeak ? esc(topLeak.tip) : 'Every mistake is archived locally in IndexedDB for deliberate replay.'}</p>
+        </div>
+        <div>
+          <button type="button" class="btn" data-do="drill" ${all.spots.length ? '' : 'disabled'}>Drill ${all.spots.length || 10} Costliest Spots →</button>
+        </div>
+      </section>
+    </div>
+
+    <div class="grid-4">
+      <button type="button" class="mode-card" data-quick-start="mystery" data-quick-mode="teach">
+        <div class="mod-head" style="margin:0"><h3>Mystery Heads-Up</h3><span class="badge badge-brass">Default</span></div>
+        <p>Face a hidden archetype. Deduce who you are playing from the 2D Read Compass and adjust.</p>
+        <span class="mono muted" style="font-size:11px">100bb · Teach Mode →</span>
+      </button>
+      <button type="button" class="mode-card" data-do="new">
+        <div class="mod-head" style="margin:0"><h3>Targeted Sparring</h3><span class="badge">4 Styles</span></div>
+        <p>Choose Solid, Calling Station, Nit, or Maniac at 25bb–200bb with custom seeds.</p>
+        <span class="mono muted" style="font-size:11px">Configure Session →</span>
+      </button>
+      <div class="mode-card is-roadmap">
+        <div class="mod-head" style="margin:0"><h3>6-Max Multiway</h3><span class="badge badge-steel">Roadmap</span></div>
+        <p>Full ring positions, limpers, and simultaneous multi-villain Bayesian ranges.</p>
+        <span class="mono muted" style="font-size:11px">Engine Roadmap Step 6</span>
+      </div>
+      <div class="mode-card is-roadmap">
+        <div class="mod-head" style="margin:0"><h3>Home-Game Friend Lab</h3><span class="badge badge-steel">Roadmap</span></div>
+        <p>Fit custom Bayesian opponents from real hands logged after your Friday night game.</p>
+        <span class="mono muted" style="font-size:11px">Engine Roadmap Step 7</span>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <section class="panel">
+        <div class="mod-head">
+          <span class="eyebrow">True Edge vs. Card Luck</span>
+          <span class="muted mono" style="font-size:11px">Mistake cost is steadier than results</span>
+        </div>
+        ${trajectorySVG(S.history)}
+      </section>
+
+      <section class="panel">
+        <div class="mod-head">
+          <span class="eyebrow">Socratic Skill Mastery</span>
+          <span class="badge">Teach Mode</span>
+        </div>
+        ${skills.length ? `<div style="display:flex;flex-direction:column;gap:11px">
+          ${skills.map((sk) => {
+            const acc = sk.right / Math.max(1, sk.asked);
+            const barCol = acc >= 0.8 ? 'var(--sage)' : acc >= 0.65 ? 'var(--brass)' : 'var(--amber)';
+            return `<div class="skill-row">
+              <div class="skill-top"><span>${esc(sk.name)}</span><span class="mono">${pct(acc)} <span class="muted">(${sk.right}/${sk.asked})</span></span></div>
+              <div class="skill-track"><div class="skill-fill" style="width:${Math.round(acc * 100)}%;background:${barCol}"></div></div>
+            </div>`;
+          }).join('')}
+        </div>` : '<p class="dim" style="margin:18px 0">Answer pre-decision questions in Teach mode to track your accuracy across Range Reads, Equity, Pot Odds, Outs, and Fold Equity.</p>'}
+      </section>
+    </div>`);
 }
 
-// ---- dialogs --------------------------------------------------------------
+// ---- SPACE 3: LEAKS & DELIBERATE PRACTICE STUDIO --------------------------
+
+function drawDrills() {
+  const all = lifetime();
+  const worstStreet = Object.entries(all.streetLost).sort((a, b) => b[1] - a[1])[0];
+  const maxStreet = Math.max(0.01, ...Object.values(all.streetLost));
+  const maxLeak = Math.max(0.01, ...(all.leaks.map((l) => l.loss)));
+
+  const leakCards = all.leaks.length
+    ? all.leaks.slice(0, 6).map((l, idx) => `
+      <div class="leak-item">
+        <div class="leak-head">
+          <span class="leak-title"><span class="mono muted">0${idx + 1}</span> ${esc(l.label)} <span class="badge">${esc(l.street)}</span></span>
+          <span class="mono neg">−${bb(l.loss)} · ${l.count}×</span>
+        </div>
+        <div class="leak-bar"><i style="width:${Math.round((l.loss / maxLeak) * 100)}%"></i></div>
+        <div class="mod-head" style="margin:0">
+          <span class="dim" style="font-size:12px">${esc(l.tip)}</span>
+          <button type="button" class="btn btn-sm" data-drill-leak="${esc(l.key)}">Drill →</button>
+        </div>
+      </div>`).join('')
+    : '<div class="panel"><p class="dim">No recurring leaks recorded yet. Finish coached hands at the table and your costliest mistakes will appear here automatically.</p></div>';
+
+  const streetRows = STREETS.map((st) => {
+    const val = all.streetLost[st] ?? 0;
+    const isWorst = worstStreet && worstStreet[0] === st && val > 0;
+    return `<div class="skill-row">
+      <div class="skill-top"><span class="${isWorst ? 'neg' : ''}">${st}</span><span class="mono">${bb(val)}</span></div>
+      <div class="skill-track"><div class="skill-fill" style="width:${Math.round((val / maxStreet) * 100)}%;background:${isWorst ? 'var(--crimson)' : 'var(--brass)'}"></div></div>
+    </div>`;
+  }).join('');
+
+  const gradeTotal = Object.values(all.grades).reduce((a, b) => a + b, 0);
+  const gradeStrip = gradeTotal
+    ? `<div class="profile-bar" style="height:9px;margin-top:12px">${GRADE_NAMES.map(([g]) => all.grades[g] ? `<i class="dot grade-${g}" style="flex:${all.grades[g]};height:100%;border-radius:0"></i>` : '').join('')}</div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px;font:500 11px/1 var(--mono);color:var(--ink-2)">
+        ${GRADE_NAMES.filter(([g]) => all.grades[g]).map(([g]) => `<span><i class="dot grade-${g}" style="margin-right:4px"></i>${cap(g)} ${pct(all.grades[g] / gradeTotal)}</span>`).join('')}
+      </div>`
+    : '<p class="dim">No graded decisions yet.</p>';
+
+  const spotRows = all.spots.length
+    ? all.spots.slice(0, 6).map((sp, idx) => `
+      <div class="spot-row">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span>${miniCards(sp.hero)}</span>
+          ${sp.board.length ? `<span class="dim">on</span><span>${miniCards(sp.board)}</span>` : '<span class="dim">Preflop</span>'}
+          <span class="dim">· vs. ${esc(cap(sp.opponent))}</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px">
+          <span class="mono neg">−${bb(sp.loss)}</span>
+          <button type="button" class="btn btn-sm" data-drill-one="${idx}">Practice</button>
+        </div>
+      </div>`).join('')
+    : '<p class="dim">No replayable mistake spots yet.</p>';
+
+  put('view-drills', `
+    <div class="page-head">
+      <div>
+        <h1>Leaks &amp; Deliberate Practice</h1>
+        <p>Audited across your last ${plural(all.hands, 'local hand')} · ${plural(all.decisions, 'decision')} priced by the Bayesian coach.</p>
+      </div>
+      <div class="page-actions">
+        <button type="button" class="btn btn-sm" id="drills-export">Export .jsonl</button>
+        <button type="button" class="btn btn-sm" id="drills-import">Import…</button>
+        <button type="button" class="btn btn-primary" data-do="drill" ${all.spots.length ? '' : 'disabled'}>Launch ${all.spots.length || 10}-Spot Drill Deck →</button>
+      </div>
+    </div>
+
+    <div class="grid-4">
+      <div class="kpi-card"><span class="eyebrow">EV Bleed Rate</span><div class="kpi-val cost">${Math.round(all.per100)} bb/100</div><div class="kpi-sub">${bb(all.lost)} across ${all.hands} hands</div></div>
+      <div class="kpi-card"><span class="eyebrow">Sound Play Rate</span><div class="kpi-val pos">${pct(all.soundRate)}</div><div class="kpi-sub">${all.grades.good + all.grades.close} of ${all.decisions} decisions</div></div>
+      <div class="kpi-card"><span class="eyebrow">Biggest Leak Street</span><div class="kpi-val neg">${worstStreet && worstStreet[1] > 0 ? worstStreet[0] : '—'}</div><div class="kpi-sub">${worstStreet && worstStreet[1] > 0 ? `${bb(worstStreet[1])} given up` : 'Keep playing'}</div></div>
+      <div class="kpi-card"><span class="eyebrow">Drill Deck Ready</span><div class="kpi-val brass">${all.spots.length} / ${DRILL_SPOTS}</div><div class="kpi-sub">Costliest spots queued</div></div>
+    </div>
+
+    <div class="grid-2">
+      <section style="display:flex;flex-direction:column;gap:10px">
+        <span class="eyebrow">Costliest Recurring Leaks</span>
+        ${leakCards}
+      </section>
+      <section style="display:flex;flex-direction:column;gap:14px">
+        <div class="panel">
+          <div class="mod-head"><span class="eyebrow">EV Cost by Street &amp; Verdict</span></div>
+          <div style="display:flex;flex-direction:column;gap:10px">${streetRows}</div>
+          ${gradeStrip}
+        </div>
+        <div class="panel">
+          <div class="mod-head"><span class="eyebrow">Up Next in Drill Deck</span><span class="muted mono" style="font-size:11px">Exact cards &amp; villain range</span></div>
+          <div class="spot-table">${spotRows}</div>
+        </div>
+      </section>
+    </div>`);
+}
+
+// ---- SPACE 4: MYSTERY REVEAL & OPPONENT LAB -------------------------------
+
+function drawOpponents(view) {
+  const styles = S.info?.styles ?? [];
+  const rep = view.report?.opponent;
+  const o = view.opponent;
+  const s = view.session;
+
+  let banner;
+  if (rep) {
+    const ref = ARCHETYPE_COORDS[rep.name] ?? {};
+    banner = `<section class="reveal-hero">
+      <div class="reveal-left">
+        <span class="eyebrow brass">Session Reveal · ${view.report.hands} Hands · Seed ${esc(view.report.seed)}</span>
+        <h2>You were facing the ${esc(cap(rep.name))}.</h2>
+        ${rep.guess ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="badge">Your Read: ${esc(cap(rep.guess))}</span>
+          <span class="dim">→</span>
+          <span class="badge ${rep.right ? 'badge-sage' : 'badge-brass'}">${rep.right ? '✓ Exact Match' : `Actual: ${cap(rep.name)}`}</span>
+        </div>` : ''}
+        <div class="note-box" style="font-style:normal">
+          <div class="eyebrow brass" style="margin-bottom:4px">How to beat ${esc(rep.name)}</div>
+          <p style="margin:0;color:var(--ink)">${esc(rep.blurb ?? '')} ${esc(rep.counter ?? '')}</p>
+        </div>
+        <div class="page-actions">
+          <button type="button" class="btn btn-primary" data-quick-start="mystery">New Mystery Session →</button>
+          <button type="button" class="btn" data-quick-start="${esc(rep.name)}">Rematch ${esc(cap(rep.name))}</button>
+        </div>
+      </div>
+      <div class="reveal-right">
+        <div class="mod-head"><span class="eyebrow">Observed vs. Typical</span><span class="mono muted" style="font-size:11px">${rep.seen.hands}h sample</span></div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          ${[['Plays hands (VPIP)', rep.seen.plays, ref.vpip], ['Raises preflop (PFR)', rep.seen.raises, ref.pfr], ['Folds to bets', rep.seen.folds, ref.fold], ['Aggression', rep.seen.aggression, ref.agg]]
+            .map(([lbl, obs, typ]) => `<div class="spot-row"><span>${lbl}</span><span class="mono"><b>${obs == null ? '–' : pct(obs)}</b> <span class="muted">vs ${typ ? pct(typ) : '–'}</span></span></div>`).join('')}
+        </div>
+        <div class="mono" style="font-size:12px;color:var(--ink-2)">
+          Result <b class="${signCls(view.report.result)}">${esc(view.report.result_text)}</b> · Mistake Cost <b class="cost">${esc(view.report.given_up_text)}</b>
+        </div>
+      </div>
+    </section>`;
+  } else {
+    banner = `<section class="reveal-hero">
+      <div class="reveal-left">
+        <span class="eyebrow brass">${o.hidden ? 'Active Investigation' : 'Active Sparring Partner'} · Hand ${view.hand_no}</span>
+        <h2>${o.hidden ? 'Mystery Opponent Still Hidden' : `Sparring vs. ${cap(o.label)}`}</h2>
+        <p class="dim" style="margin:0">${o.hidden
+          ? (o.seen?.read ? `Observed lines currently look ${o.seen.read}. Lock your read on the compass, then end the session whenever you are ready for the reveal.` : `Play at least 12 hands (${o.seen?.hands ?? 0} so far) to build a reliable statistical sample.`)
+          : `${o.blurb ?? ''} ${o.counter ?? ''}`}</p>
+        <div class="page-actions">
+          <button type="button" class="btn btn-primary" data-nav="table">Return to Table →</button>
+          ${view.kind === 'play' && view.phase !== 'over' ? '<button type="button" class="btn" data-do="end">End Session &amp; Reveal</button>' : ''}
+        </div>
+      </div>
+      <div class="reveal-right">
+        <div class="compass-wrap" style="min-height:155px">${compassSVG(o.seen, o.hidden ? null : o.label)}</div>
+      </div>
+    </section>`;
+  }
+
+  const dna = (name) => {
+    const c = ARCHETYPE_COORDS[name] ?? { vpip: 0.5, pfr: 0.5, fold: 0.5, agg: 0.5 };
+    return `<span class="dna-bars" aria-hidden="true">
+      <i style="height:${Math.round(c.vpip * 18)}px"></i>
+      <i style="height:${Math.round(c.pfr * 18)}px"></i>
+      <i style="height:${Math.round(c.fold * 18)}px"></i>
+      <i style="height:${Math.round(c.agg * 18)}px"></i>
+    </span>`;
+  };
+
+  const styleCards = styles.map((st) => `
+    <div class="panel" style="justify-content:space-between;gap:10px">
+      <div class="mod-head" style="margin:0">
+        <h3 class="serif" style="margin:0;font-size:19px">${esc(cap(st.name))}</h3>
+        ${dna(st.name)}
+      </div>
+      <p class="dim" style="margin:0;font-size:12.5px">${esc(st.blurb)}</p>
+      <p style="margin:0;font-size:12px;color:var(--ink-2)"><b class="brass">Exploit:</b> ${esc(st.counter)}</p>
+      <div><button type="button" class="btn btn-sm" data-quick-start="${esc(st.name)}">Spar vs. ${esc(cap(st.name))} →</button></div>
+    </div>`).join('');
+
+  const pastRows = s?.past?.length
+    ? s.past.map((p) => `<div class="past-row">
+        <span class="mono muted">#${p.no}</span>
+        <span>${miniCards(p.cards)}</span>
+        <span class="seat-pos ${p.button ? 'is-btn' : ''}">${p.button ? 'BTN' : 'BB'}</span>
+        <span class="dots">${p.grades.map((g) => `<i class="dot grade-${g}" title="${g}"></i>`).join('')} ${p.shown ? `<span class="dim" style="margin-left:6px">vs ${miniCards(p.shown)}</span>` : ''}</span>
+        <span class="mono ${signCls(p.net)}">${bb(p.net, true)}</span>
+      </div>`).join('')
+    : '<p class="dim" style="margin:8px 0">Completed hands in the current session will be logged here.</p>';
+
+  put('view-opponents', `
+    <div class="page-head">
+      <div>
+        <h1>Opponents &amp; Mystery Reveal</h1>
+        <p>Every archetype publishes its exact Bayesian strategy so the coach computes true exploitative EV.</p>
+      </div>
+    </div>
+    ${banner}
+    <div class="grid-4">${styleCards}</div>
+    <section class="panel">
+      <div class="mod-head"><span class="eyebrow">Current Session Ledger</span><span class="mono muted" style="font-size:11px">${s ? plural(s.hands, 'hand') : ''}</span></div>
+      <div class="past-list">${pastRows}</div>
+    </section>`);
+}
+
+function renderAuxPages(view) {
+  if (S.page === 'hub') drawHub(view);
+  else if (S.page === 'drills') drawDrills();
+  else if (S.page === 'opponents') drawOpponents(view);
+}
+
+// ---- Dialogs, Settings, Import/Export -------------------------------------
 
 function toast(text) {
   const el = $('toast');
@@ -791,14 +1447,17 @@ function toast(text) {
 }
 
 function openNew() {
-  const kinds = [{ name: 'mystery', blurb: 'One of the four below, chosen in secret. Read it from how it plays; it is named when the session ends.' },
-    ...S.info.styles];
+  if (!S.info) return;
+  const kinds = [
+    { name: 'mystery', blurb: 'One of the four archetypes chosen in secret. Read it on the 2D compass; revealed when the session ends.' },
+    ...S.info.styles,
+  ];
   $('new-opponents').innerHTML = kinds.map((k, i) =>
     `<label class="choice ${i === 0 ? 'choice-wide' : ''}"><input type="radio" name="opponent" value="${k.name}" ${i === 0 ? 'checked autofocus' : ''}>` +
-    `<span><b>${k.name[0].toUpperCase() + k.name.slice(1)}</b><small>${esc(k.blurb.replace(/^A [^:]+: /, '').replace(/^./, (c) => c.toUpperCase()))}</small></span></label>`).join('');
+    `<span><b>${cap(k.name)}</b><small>${esc(k.blurb.replace(/^A [^:]+: /, '').replace(/^./, (c) => c.toUpperCase()))}</small></span></label>`).join('');
   const playing = S.view?.kind === 'play' && S.view.phase !== 'over' && S.view.session.hands > 0;
   $('new-note').hidden = !playing;
-  if (S.view?.mode) $('new-form').elements.mode.value = S.view.mode;
+  if (S.view?.kind === 'play' && S.view.mode) $('new-form').elements.mode.value = S.view.mode;
   $('dlg-new').showModal();
 }
 
@@ -807,117 +1466,76 @@ function randomSeed() {
   return ((BigInt(a) << 21n) ^ BigInt(b)).toString();
 }
 
-async function newSession({ opponent = 'mystery', mode = 'teach', stack = 100, seed = '' } = {}) {
-  const chosen = seed.trim() || randomSeed();
-  S.toggled.clear();
+async function newSession({ opponent = 'mystery', mode = (S.view?.kind === 'play' ? S.view.mode : 'teach'), stack = 100, seed = '' } = {}) {
+  const chosen = String(seed).trim() || randomSeed();
+  S.summaryId = null;
+  S.reportOpened = false;
+  setPage('table');
   await run({ cmd: 'new', seed: chosen, sid: `${chosen}-${Date.now().toString(36)}`, opponent, mode, stack: Number(stack) });
 }
 
 function reportHTML(r) {
   if (r.kind === 'drill') {
-    return `<div class="headline-stat"><span class="big">${r.correct} of ${r.spots}</span><span class="dim">spots played well</span></div>
-      <p>Play more hands and the drill follows your newest mistakes.</p>`;
+    return `<div class="kpi-val brass">${r.correct} of ${r.spots} spots played well</div>
+      <p class="dim">Play more hands and the drill automatically follows your costliest newest mistakes.</p>`;
   }
-  let html = `<div class="report-grid">
-    <div><span class="tile-label">Result</span><span class="big ${sign(r.result)}">${esc(r.result_text.replace('-', '−'))}</span>
-      <span class="dim">over ${plural(r.hands, 'hand')}</span></div>` +
-    (r.coached ? `<div><span class="tile-label">Given up to mistakes</span><span class="big cost">${esc(r.given_up_text)}</span>
-      <span class="dim">${r.per_100 != null ? `${Math.round(r.per_100)}bb per 100 hands` : ''}</span></div>` : '') + `</div>`;
-  if (r.coached) html += `<p class="caption">The chips given up, not the result, measure how you played.</p>${gradeBar(r.grades)}`;
-  if (r.skills.length) html += `<h4>Questions</h4>${skillsHTML(r.skills)}`;
-  if (r.leaks.length) html += `<h4>Work on</h4>${leaksHTML(r.leaks)}`;
+  let html = `<div class="grid-2">
+    <div class="kpi-card"><span class="eyebrow">Result</span><div class="kpi-val ${signCls(r.result)}">${esc(r.result_text.replace('-', '−'))}</div><div class="kpi-sub">over ${plural(r.hands, 'hand')}</div></div>
+    ${r.coached ? `<div class="kpi-card"><span class="eyebrow">Mistake Cost</span><div class="kpi-val cost">${esc(r.given_up_text)}</div><div class="kpi-sub">${r.per_100 != null ? `${Math.round(r.per_100)} bb/100` : ''}</div></div>` : ''}
+  </div>`;
   if (r.opponent) {
     const o = r.opponent;
-    html += `<div class="reveal"><span class="eyebrow">Your opponent was</span><div class="reveal-name">${esc(o.name)}</div>
-      <p>${esc(o.blurb ?? '')} ${esc(o.counter ?? '')}</p>` +
-      (o.guess ? `<p class="${o.right ? 'pos' : 'neg'}"><b>You took it for a ${esc(o.guess)}: ${o.right ? 'right.' : 'not this time.'}</b></p>` : '') +
-      `<div class="gauges bot">${gauge('Plays hands', o.seen.plays)}${gauge('Raises preflop', o.seen.raises)}` +
-      `${gauge('Folds to bets', o.seen.folds)}${gauge('Bets, not calls', o.seen.aggression)}</div></div>`;
+    html += `<div class="note-box" style="margin-top:12px;font-style:normal">
+      <div class="eyebrow brass">Mystery Opponent Revealed</div>
+      <div class="serif" style="font-size:22px;margin:4px 0;color:var(--ink)">${esc(cap(o.name))}</div>
+      <p style="margin:0 0 6px;color:var(--ink-2)">${esc(o.blurb ?? '')} ${esc(o.counter ?? '')}</p>
+      ${o.guess ? `<p style="margin:0" class="${o.right ? 'pos' : 'neg'}"><b>You read ${esc(cap(o.guess))}: ${o.right ? 'Right!' : 'Not this time.'}</b></p>` : ''}
+    </div>`;
   }
-  html += `<p class="bubble coach" id="report-coach" hidden></p>`;
+  const summaryText = S.summaryId != null
+    ? (S.streams.get(S.summaryId) ?? S.view?.feed.find((i) => i.id === S.summaryId)?.text ?? '')
+    : '';
+  html += `<div class="log-card is-coach" id="report-coach" style="margin-top:12px" ${summaryText ? '' : 'hidden'}>` +
+    `${summaryText ? `<div class="eyebrow brass" style="margin-bottom:4px">Claude Summary</div>${esc(summaryText)}` : ''}</div>`;
   return html;
 }
 
 function openReport() {
   const r = S.view?.report;
   if (!r) return;
-  $('report-title').textContent = r.kind === 'drill' ? 'Drill over' : 'Session report';
+  S.reportOpened = true;
+  $('report-title').textContent = r.kind === 'drill' ? 'Drill complete' : 'Session report';
   $('report-body').innerHTML = reportHTML(r);
   $('report-actions').innerHTML = r.kind === 'drill'
-    ? `<button type="submit" value="back" class="btn btn-primary" autofocus>Back to the table</button>`
-    : `<button type="submit" value="close" class="btn">Look around</button>
-       <button type="submit" value="drill" class="btn">Drill my mistakes</button>
-       <button type="submit" value="new" class="btn btn-primary" autofocus>New session</button>`;
+    ? `<button type="submit" value="back" class="btn btn-primary" autofocus>Back to table</button>`
+    : `<button type="submit" value="opponents" class="btn">Full Reveal</button>
+       <button type="submit" value="drill" class="btn">Drill leaks</button>
+       <button type="submit" value="new" class="btn btn-primary" autofocus>New session →</button>`;
   $('dlg-report').showModal();
   if (r.kind === 'play' && r.coached && S.settings.apiKey && S.summaryId == null) explain('summary');
 }
 
-/** Mistakes in the newest stored hands, costliest first, and the leaks they add up to. */
-function lifetime() {
-  const recent = S.history.slice(-DRILL_FROM);
-  const bigBlind = S.info.big_blind;
-  const leaks = new Map();
-  const spots = [];
-  let decisions = 0;
-  let lost = 0;
-  for (const entry of recent) {
-    entry.dec.forEach((d, i) => {
-      decisions++;
-      lost += d.loss;
-      if (d.leak == null) return;
-      const key = `${d.street}:${d.leak}`;
-      const line = leaks.get(key) ?? { street: d.street.toLowerCase(), ...S.info.leaks[d.leak], count: 0, loss: 0 };
-      line.count++;
-      line.loss += d.loss / bigBlind;
-      leaks.set(key, line);
-      // Only hands reviewed throughout can be replayed decision by decision.
-      if (entry.dec.length === entry.mine) spots.push({ rec: entry.rec, i, loss: d.loss });
-    });
-  }
-  spots.sort((a, b) => b.loss - a.loss);
-  return {
-    hands: recent.length, decisions, lost: lost / bigBlind,
-    leaks: [...leaks.values()].sort((a, b) => b.loss - a.loss),
-    spots: spots.slice(0, DRILL_SPOTS).map(({ rec, i }) => ({ rec, i })),
-  };
+async function startDrill(filterKey = null, singleSpot = null) {
+  if (!S.info) return;
+  const all = lifetime(filterKey);
+  const chosen = singleSpot ? [singleSpot] : all.spots;
+  if (!chosen.length) return toast('Finish a few coached hands first to build drill spots.');
+  S.reportOpened = false;
+  toast('Loading drill spots…');
+  setPage('table');
+  await run({ cmd: 'drill', spots: chosen.map(({ rec, i }) => ({ rec, i })) });
 }
 
-function openDrill() {
-  const all = lifetime();
-  let html;
-  if (!all.hands) {
-    html = `<p>Nothing here yet. Every hand you finish is kept in this browser; your costliest recurring mistakes show up here, and the drill replays them as practice spots.</p>`;
-  } else {
-    html = `<p class="lead">Your last ${plural(all.hands, 'hand')}: ${plural(all.decisions, 'decision')} reviewed, ` +
-      `<b class="cost">${bb(all.lost)}</b> given up.</p>` +
-      (all.leaks.length ? `<h4>Leaks, costliest first</h4>${leaksHTML(all.leaks.slice(0, 5))}`
-        : `<p>No recurring mistakes in them. Nice.</p>`);
-  }
-  $('drill-body').innerHTML = html;
-  $('drill-start').hidden = !all.spots.length;
-  $('drill-start').textContent = `Drill the ${all.spots.length === 1 ? 'costliest spot' : `${all.spots.length} costliest spots`}`;
-  $('dlg-drill').showModal();
-}
-
-async function startDrill() {
-  const { spots } = lifetime();
-  if (!spots.length) return;
-  toast('Setting up the spots…');
-  S.toggled.clear();
-  await run({ cmd: 'drill', spots });
-}
-
-/** Back from a drill (or a broken save) to the session in progress, or a new one. */
 async function resume() {
+  S.reportOpened = false;
   const save = load(STORE.save, null);
   if (save) {
     S.history = await hands.all();
     const mine = S.history.filter((e) => e.sid === save.sid).slice(-save.hands_done);
     const reply = await run({ cmd: 'restore', save, hands: mine }, { quiet: true });
-    // A crash is handled by the restart, which resumes again itself.
     if (!reply.error || reply.crashed || S.elsewhere) return;
     store(STORE.save, null);
-    toast(`Your saved session could not be resumed (${reply.error}), so a new one has started.`);
+    toast(`Your saved session could not be resumed (${reply.error}), so a new one started.`);
   }
   await newSession();
 }
@@ -928,8 +1546,7 @@ function openSettings() {
   form.elements.fast.checked = S.settings.fast;
   form.elements.apiKey.value = S.settings.apiKey;
   form.elements.model.value = S.settings.model;
-  $('data-note').textContent = `${plural(S.history.length, 'finished hand')} kept in this browser. ` +
-    'Export them to keep a copy or move to another device.';
+  $('data-note').textContent = `${plural(S.history.length, 'finished hand')} archived locally in IndexedDB.`;
   $('dlg-settings').showModal();
 }
 
@@ -958,49 +1575,44 @@ async function importHands(file) {
         seen.add(`${entry.sid}:${entry.no}`);
         added.push(entry);
       }
-    } catch { /* not a hand: skip the line */ }
+    } catch { /* skip malformed lines */ }
   }
   if (added.length) {
     try {
       await hands.add(added, HISTORY_KEPT);
       tabs?.postMessage({ hands: true });
-    } catch {
-      toast('This browser is not letting the page keep the hands.');
-    }
+    } catch { toast('Could not write imported hands.'); }
     S.history = await hands.all();
   }
   toast(added.length ? `${plural(added.length, 'hand')} imported.` : 'No new hands in that file.');
-  openSettings();
+  if (S.view) renderAuxPages(S.view);
 }
 
-// ---- Claude ---------------------------------------------------------------
+// ---- Claude BYOK streaming ------------------------------------------------
 
 let talking = Promise.resolve();
 
-/** Asks Claude for a review, a summary or an answer; replies stream into the feed. */
 function explain(kind, text = '', review = undefined) {
   talking = talking.then(async () => {
-    // A review names its item, so one asked for while an earlier reply was
-    // still arriving is dropped if the table has moved past it.
     const reply = await run({ cmd: 'chat', kind, text, review });
     const chat = reply.chat;
     if (!chat) return;
     if (kind === 'summary') S.summaryId = chat.id;
     const onText = (soFar) => {
       S.streams.set(chat.id, soFar);
-      const entry = S.drawn.feed.get(chat.id);
-      if (entry) {
-        const feed = $('feed');
-        const pinned = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 80;
-        entry.el.classList.remove('is-pending');
-        entry.el.innerHTML = `<span class="eyebrow">Claude</span>${esc(soFar)}`;
-        entry.html = '';
-        if (pinned) feed.scrollTop = feed.scrollHeight;
+      const target = document.querySelector(`[data-stream-id="${chat.id}"]`);
+      if (target) {
+        const sc = $('feed-scroll');
+        const pinned = sc ? (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60) : false;
+        target.textContent = soFar;
+        if (pinned && sc) sc.scrollTop = sc.scrollHeight;
+      } else if (S.view && document.activeElement?.id !== 'ask-input') {
+        drawSpectrum(S.view);
       }
       const slot = $('report-coach');
       if (kind === 'summary' && slot) {
         slot.hidden = false;
-        slot.innerHTML = `<span class="eyebrow">Claude</span>${esc(soFar)}`;
+        slot.innerHTML = `<div class="eyebrow brass" style="margin-bottom:4px">Claude Summary</div>${esc(soFar)}`;
       }
     };
     try {
@@ -1014,7 +1626,7 @@ function explain(kind, text = '', review = undefined) {
   }).catch((error) => toast(String(error)));
 }
 
-// ---- doing things ---------------------------------------------------------
+// ---- Actions & Events -----------------------------------------------------
 
 async function act(action) {
   const view = S.view;
@@ -1028,7 +1640,6 @@ async function act(action) {
   if (action === 'check' && view.legal.to_call > 0) return;
   const reply = await run(cmd);
   const last = reply.view?.feed.at(-1);
-  // Claude explains the reviews shown in full; a sound play needs no lecture.
   const review = reply.view?.feed.findLast((i) => i.kind === 'review');
   if (!reply.error && S.settings.apiKey && review?.detail === 'full' && (last === review || reply.view.kind === 'drill' || last?.kind === 'hand')) {
     explain('review', '', review.id);
@@ -1042,13 +1653,13 @@ async function doIt(what) {
       break;
     case 'peek':
       S.showNumbers = !S.showNumbers;
-      draw(S.view);
+      if (S.view) draw(S.view);
       break;
     case 'skip':
       if (!S.busy) await run({ cmd: 'skip' });
       break;
     case 'new': openNew(); break;
-    case 'drill': openDrill(); break;
+    case 'drill': await startDrill(); break;
     case 'settings': openSettings(); break;
     case 'help': $('dlg-help').showModal(); break;
     case 'report': openReport(); break;
@@ -1067,39 +1678,31 @@ async function answer(choice) {
   await run({ cmd: 'answer', choice });
 }
 
-function toggleReview(id) {
-  const item = S.view.feed.find((i) => i.id === id);
-  if (!item) return;
-  const open = S.toggled.has(id) ? S.toggled.get(id) : item.detail === 'full';
-  S.toggled.set(id, !open);
-  drawFeed(S.view);
-  S.drawn.feed.get(id)?.el.scrollIntoView({ block: 'nearest', behavior: calm.matches ? 'auto' : 'smooth' });
-}
-
-const narrow = matchMedia('(max-width: 1279px)');
-
-function setTab(tab) {
-  app.dataset.tab = tab;
-  for (const button of document.querySelectorAll('.tabs [role=tab]')) {
-    button.setAttribute('aria-selected', String(button.dataset.tab === tab));
-  }
-  if (tab === 'coach') {
-    $('coach-dot').hidden = true;
-    $('feed').scrollTop = $('feed').scrollHeight;
-  }
-}
-
 document.addEventListener('click', (event) => {
-  const el = event.target.closest('[data-act],[data-do],[data-answer],[data-toggle],[data-amount],[data-tab],[data-close]');
+  if (event.target.id === 'drills-export') return exportHands();
+  if (event.target.id === 'drills-import') return $('import-file').click();
+  const el = event.target.closest('[data-act],[data-do],[data-answer],[data-amount],[data-nav],[data-lens],[data-mode],[data-spectab],[data-rangetab],[data-quick],[data-quick-start],[data-drill-leak],[data-drill-one],[data-close]');
   if (!el || el.disabled) return;
   if ('close' in el.dataset) return el.closest('dialog').close();
   if (el.closest('#menu')) $('menu').close();
-  if (el.dataset.act) act(el.dataset.act);
+  if (el.dataset.nav) setPage(el.dataset.nav);
+  else if (el.dataset.lens) setLens(el.dataset.lens);
+  else if (el.dataset.mode) run({ cmd: 'mode', mode: el.dataset.mode });
+  else if (el.dataset.spectab) { S.spectrumTab = el.dataset.spectab; if (S.view) drawSpectrum(S.view); }
+  else if (el.dataset.rangetab) { S.rangeTab = el.dataset.rangetab; if (S.view) drawRange(S.view); }
+  else if (el.dataset.quick) {
+    if (!S.settings.apiKey) return openSettings();
+    S.spectrumTab = 'log';
+    explain('free', el.dataset.quick);
+  } else if (el.dataset.quickStart) newSession({ opponent: el.dataset.quickStart, ...(el.dataset.quickMode ? { mode: el.dataset.quickMode } : {}) });
+  else if (el.dataset.drillLeak) startDrill(el.dataset.drillLeak);
+  else if (el.dataset.drillOne != null) {
+    const spot = lifetime().spots[Number(el.dataset.drillOne)];
+    if (spot) startDrill(null, spot);
+  } else if (el.dataset.act) act(el.dataset.act);
   else if (el.dataset.do) doIt(el.dataset.do);
-  else if (el.dataset.answer) answer(Number(el.dataset.answer));
-  else if (el.dataset.toggle) toggleReview(Number(el.dataset.toggle));
-  else if (el.dataset.amount) setBet(Number(el.dataset.amount));
-  else if (el.dataset.tab) setTab(el.dataset.tab);
+  else if (el.dataset.answer != null) answer(Number(el.dataset.answer));
+  else if (el.dataset.amount != null) setBet(Number(el.dataset.amount));
 });
 
 document.addEventListener('input', (event) => {
@@ -1108,47 +1711,37 @@ document.addEventListener('input', (event) => {
     setBet(Number(event.target.value) * S.view.bb, 'input');
   }
 });
+
 document.addEventListener('change', (event) => {
   if (event.target.id === 'bet-input') setBet(S.bet);
+  if (event.target.id === 'mode-mobile') run({ cmd: 'mode', mode: event.target.value });
+  if (event.target.id === 'guess-select') run({ cmd: 'guess', style: event.target.value });
 });
 
-$('mode').addEventListener('change', (event) => run({ cmd: 'mode', mode: event.target.value }));
-
-$('ask').addEventListener('submit', (event) => {
+document.addEventListener('submit', (event) => {
+  if (event.target.id !== 'ask') return;
   event.preventDefault();
   const input = $('ask-input');
-  const text = input.value.trim().replace(/^\//, '').trim();
+  const text = input?.value.trim().replace(/^\//, '').trim();
   if (!text) return;
   if (!S.settings.apiKey) return openSettings();
   input.value = '';
+  S.spectrumTab = 'log';
   explain('free', text);
-});
-$('ask-input').addEventListener('focus', () => {
-  if (!S.settings.apiKey) {
-    $('ask-input').blur();
-    openSettings();
-  }
 });
 
 $('dlg-new').addEventListener('close', (event) => {
   const dialog = event.target;
-  if (dialog.returnValue === 'start') {
-    const data = new FormData($('new-form'));
-    newSession(Object.fromEntries(data));
-  }
+  if (dialog.returnValue === 'start') newSession(Object.fromEntries(new FormData($('new-form'))));
   dialog.returnValue = '';
 });
 $('dlg-report').addEventListener('close', (event) => {
-  const value = event.target.returnValue;
+  const v = event.target.returnValue;
   event.target.returnValue = '';
-  if (value === 'new') openNew();
-  else if (value === 'drill') openDrill();
-  else if (value === 'back') resume();
-});
-$('dlg-drill').addEventListener('close', (event) => {
-  const value = event.target.returnValue;
-  event.target.returnValue = '';
-  if (value === 'drill') startDrill();
+  if (v === 'new') openNew();
+  else if (v === 'drill') startDrill();
+  else if (v === 'back') resume();
+  else if (v === 'opponents') setPage('opponents');
 });
 $('dlg-settings').addEventListener('close', () => {
   const form = $('settings-form');
@@ -1161,15 +1754,14 @@ $('dlg-settings').addEventListener('close', () => {
   store(STORE.settings, S.settings);
   if (S.view) draw(S.view);
 });
-// Taking the session back reloads it from the save the other tab left.
-$('dlg-elsewhere').addEventListener('cancel', (event) => event.preventDefault());
+$('dlg-elsewhere').addEventListener('cancel', (e) => e.preventDefault());
 $('dlg-elsewhere').addEventListener('close', () => location.reload());
 $('export').addEventListener('click', exportHands);
 $('import').addEventListener('click', () => $('import-file').click());
-$('import-file').addEventListener('change', (event) => {
-  const [file] = event.target.files;
+$('import-file').addEventListener('change', (e) => {
+  const [file] = e.target.files;
   if (file) importHands(file);
-  event.target.value = '';
+  e.target.value = '';
 });
 $('clear').addEventListener('click', (event) => {
   const button = event.currentTarget;
@@ -1187,24 +1779,21 @@ $('clear').addEventListener('click', (event) => {
   newSession();
 });
 
-// Closing a dialog hands focus back to the menu button, where the
-// space bar would open the menu again instead of dealing the next hand.
 const unfocus = () => requestAnimationFrame(() => {
   if (!document.querySelector('dialog[open]')) document.activeElement?.blur();
 });
-for (const dialog of document.querySelectorAll('dialog')) dialog.addEventListener('close', unfocus);
+for (const d of document.querySelectorAll('dialog')) d.addEventListener('close', unfocus);
 $('menu-button').addEventListener('click', () => $('menu').showModal());
 
-// Clicking outside closes the dialogs that allow it, where the browser does not yet.
 if (!('closedBy' in HTMLDialogElement.prototype)) {
-  const outside = (e, dialog) => {
-    const r = dialog.getBoundingClientRect();
+  const outside = (e, d) => {
+    const r = d.getBoundingClientRect();
     return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
   };
-  for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
-    let pressedOutside = false;
-    dialog.addEventListener('pointerdown', (e) => { pressedOutside = outside(e, dialog); });
-    dialog.addEventListener('pointerup', (e) => { if (pressedOutside && outside(e, dialog)) dialog.close(); });
+  for (const d of document.querySelectorAll('dialog[closedby="any"]')) {
+    let downOutside = false;
+    d.addEventListener('pointerdown', (e) => { downOutside = outside(e, d); });
+    d.addEventListener('pointerup', (e) => { if (downOutside && outside(e, d)) d.close(); });
   }
 }
 
@@ -1219,7 +1808,7 @@ document.addEventListener('keydown', (event) => {
     }
     return;
   }
-  if (document.querySelector('dialog[open]') || !S.view) return;
+  if (document.querySelector('dialog[open]') || !S.view || S.page !== 'table') return;
   const view = S.view;
   const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
   const quiz = view.quiz != null;
@@ -1247,14 +1836,22 @@ document.addEventListener('keydown', (event) => {
       break;
     case 'Escape': if (quiz) doIt('skip'); break;
     case 'n': if (view.mode !== 'off') doIt('peek'); break;
-    case 'd': {
-      const review = view.feed.findLast((i) => i.kind === 'review');
-      if (review) toggleReview(review.id);
+    case 'd':
+      if (view.phase === 'hero' && view.last_review_id != null) {
+        S.spectrumTab = S.spectrumTab === 'autopsy' ? 'auto' : 'autopsy';
+      } else {
+        S.spectrumTab = S.spectrumTab === 'log' ? 'auto' : 'log';
+      }
+      drawSpectrum(view);
       break;
-    }
     case '/': case 't':
-      setTab('coach');
-      $('ask-input').focus();
+      if (view.mode === 'off') break;
+      setLens('decide');
+      if (!$('ask-input')) {
+        S.spectrumTab = 'log';
+        drawSpectrum(view);
+      }
+      $('ask-input')?.focus();
       break;
     case '?': case 'h': doIt('help'); break;
     default: return;
@@ -1262,16 +1859,15 @@ document.addEventListener('keydown', (event) => {
   done();
 });
 
-// ---- start ----------------------------------------------------------------
+// ---- boot -----------------------------------------------------------------
 
-/** Moves hands kept in localStorage by older versions into IndexedDB. */
 async function moveOldHands() {
   const old = load(STORE.history, null);
   if (!Array.isArray(old) || !(await hands.lasting())) return;
   try {
     await hands.add(old, HISTORY_KEPT);
     store(STORE.history, null);
-  } catch { /* left where it was, to try again next time */ }
+  } catch { /* retry next load */ }
 }
 
 async function start() {
@@ -1281,8 +1877,8 @@ async function start() {
   try {
     await engineReady;
   } catch (error) {
-    $('loading').innerHTML = `<p><b>The table could not be set up.</b></p><p class="dim">${esc(error.message)}</p>` +
-      `<p class="dim">It needs a browser with WebAssembly and module workers, served over http(s).</p>`;
+    $('loading').innerHTML = `<p><b>The instrument could not start.</b></p><p class="dim">${esc(error.message)}</p>` +
+      `<p class="dim">Requires WebAssembly and module workers over http(s).</p>`;
     return;
   }
   S.info = (await send({ cmd: 'info' })).info;

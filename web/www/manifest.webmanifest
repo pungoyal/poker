@@ -1,12 +1,12 @@
 {
-  "name": "poker · heads-up trainer",
-  "short_name": "poker",
-  "description": "A heads-up No-Limit Hold'em trainer with a coach that prices every decision.",
+  "name": "♠ poker · exploitative trainer",
+  "short_name": "♠ poker",
+  "description": "An exploitative No-Limit Hold'em Decision Instrument with live Bayesian ranges, in-place EV spectrum, and Socratic coaching.",
   "start_url": ".",
   "scope": ".",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#0d1014",
-  "theme_color": "#0d1014",
+  "background_color": "#0D0F0E",
+  "theme_color": "#0D0F0E",
   "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
 }

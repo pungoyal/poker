@@ -414,6 +414,8 @@ pub struct Table {
     reviews_shown: u32,
     /// The opponent's likely hands when the player last acted.
     last_grid: Option<Vec<f64>>,
+    /// Effective remaining combos when `last_grid` was captured.
+    last_combos: Option<u32>,
     /// Per-cell fold/call/raise response to the hero's last bet or raise.
     last_response: Option<Value>,
     /// Street-by-street range compression snapshots for the current hand:
@@ -529,6 +531,9 @@ impl Table {
                 Ok(())
             }
             "guess" => {
+                if self.over || !self.session().is_some_and(|s| s.opponent_hidden()) {
+                    return Err("there is no mystery opponent to read here".into());
+                }
                 let style = command["style"].as_str().unwrap_or_default();
                 if style.is_empty() {
                     self.guess = None;
@@ -748,7 +753,7 @@ impl Table {
         });
         self.past = hands;
         self.game = Some(Game::Play(Box::new(session)));
-        self.sync_funnel();
+        self.sync_funnel(None);
         self.dirty = true;
 
         if resumed {
@@ -840,7 +845,7 @@ impl Table {
             index: 0,
             correct: 0,
         });
-        self.sync_funnel();
+        self.sync_funnel(None);
         Ok(())
     }
 
@@ -900,30 +905,49 @@ impl Table {
         self.quiz = None;
         self.asked.clear();
         self.last_grid = None;
+        self.last_combos = None;
         self.last_response = None;
         self.funnel.clear();
-        self.sync_funnel();
+        self.sync_funnel(None);
     }
 
     /// Updates the current hand's street-by-street range compression funnel.
-    fn sync_funnel(&mut self) {
-        let Some((combos, total)) = self.combos_now() else {
-            return;
-        };
+    /// If `before` was on an earlier street, finalizes that closing street's
+    /// combo count and pot before opening the new street.
+    fn sync_funnel(&mut self, before: Option<(Street, Vec<Card>)>) {
         let Some(state) = self.state() else {
             return;
         };
         let street = state.street();
         let pot = state.pot();
+        if let Some((prev_street, prev_dead)) = before
+            && prev_street != street
+            && let Some(last) = self.funnel.last_mut()
+            && last.0 == prev_street
+        {
+            let range = match self.game.as_ref() {
+                Some(Game::Play(s)) => s.range(),
+                Some(Game::Drill { spots, index, .. }) => &spots[*index].range,
+                None => return,
+            };
+            let (closed_combos, closed_total) = range_combos(range, &prev_dead);
+            last.1 = pot;
+            last.2 = last.2.min(closed_total);
+            last.3 = closed_combos;
+            last.4 = closed_total;
+        }
+        let Some((combos, total)) = self.combos_now() else {
+            return;
+        };
         if let Some(last) = self.funnel.last_mut()
             && last.0 == street
         {
             last.1 = pot;
+            last.2 = last.2.min(total);
             last.3 = combos;
             last.4 = total;
         } else {
-            let from = self.funnel.last().map_or(total, |prev| prev.3.min(total));
-            self.funnel.push((street, pot, from, combos, total));
+            self.funnel.push((street, pot, combos, combos, total));
         }
     }
 
@@ -935,10 +959,16 @@ impl Table {
             return;
         };
         let before = session.state().clone();
+        let mut prev_dead = before.hole(HERO).to_vec();
+        prev_dead.extend_from_slice(before.board());
         let legal = before.legal().expect("the bot acts in a live hand");
         let action = session.bot_act();
+        let still_live = session.state().outcome().is_none();
         self.last_action = Some((BOT, describe("Bot", action, legal, &before)));
-        self.sync_funnel();
+        if still_live {
+            self.last_response = None;
+        }
+        self.sync_funnel(Some((before.street(), prev_dead)));
     }
 
     fn analyse(&self) -> Spot {
@@ -1150,23 +1180,22 @@ impl Table {
         }
         self.skip_question();
         let coached = self.mode != Mode::Off;
+        let mut prev_dead = before.hole(HERO).to_vec();
+        prev_dead.extend_from_slice(before.board());
         self.last_grid = self.grid_now();
+        self.last_combos = self.combos_now().map(|(c, _)| c);
         self.last_response = match action {
-            Action::RaiseTo(amount) => {
-                let mut dead = before.hole(HERO).to_vec();
-                dead.extend_from_slice(before.board());
-                match self.game.as_ref().expect("a game is on") {
-                    Game::Play(session) => {
-                        response_grid(&before, session.bot(), session.range(), amount, &dead)
-                    }
-                    Game::Drill { spots, index, .. } => {
-                        let d = &spots[*index];
-                        by_name(&d.opponent, 0).and_then(|bot| {
-                            response_grid(&before, bot.as_ref(), &d.range, amount, &dead)
-                        })
-                    }
+            Action::RaiseTo(amount) if coached => match self.game.as_ref().expect("a game is on") {
+                Game::Play(session) => {
+                    response_grid(&before, session.bot(), session.range(), amount, &prev_dead)
                 }
-            }
+                Game::Drill { spots, index, .. } => {
+                    let d = &spots[*index];
+                    by_name(&d.opponent, 0).and_then(|bot| {
+                        response_grid(&before, bot.as_ref(), &d.range, amount, &prev_dead)
+                    })
+                }
+            },
             _ => None,
         };
         let spot = self.spot.take();
@@ -1203,7 +1232,7 @@ impl Table {
             self.show_review(review);
         }
         self.last_review = review;
-        self.sync_funnel();
+        self.sync_funnel(Some((before.street(), prev_dead)));
         Ok(())
     }
 
@@ -1545,13 +1574,19 @@ impl Table {
                 "text": text,
             })),
             "log": narrate(state, HERO),
-            "funnel": self.funnel.iter().map(|&(street, pot, from, to, total)| json!({
-                "street": street.name(),
-                "pot": pot,
-                "from": from,
-                "to": to,
-                "total": total,
-            })).collect::<Vec<_>>(),
+            "funnel": self.funnel.iter().map(|&(street, pot, from, to, total)| {
+                if self.mode == Mode::Off {
+                    json!({ "street": street.name(), "pot": pot })
+                } else {
+                    json!({
+                        "street": street.name(),
+                        "pot": pot,
+                        "from": from,
+                        "to": to,
+                        "total": total,
+                    })
+                }
+            }).collect::<Vec<_>>(),
         });
 
         let legal = state.legal().filter(|_| hero_turn).map(|legal| {
@@ -1622,14 +1657,20 @@ impl Table {
         });
 
         let (row, col) = grid_cell(hole);
-        let (combos, total_combos) = self.combos_now().unwrap_or((0, 0));
+        let coached = self.mode != Mode::Off;
+        let (combos, total_combos) = if coached {
+            self.combos_now().unwrap_or((0, 0))
+        } else {
+            (0, 0)
+        };
         let grid = json!({
-            "now": self.grid_now(),
-            "last": self.last_grid,
+            "now": if coached { self.grid_now() } else { None },
+            "last": if coached { self.last_grid.clone() } else { None },
             "hero": row * 13 + col,
-            "combos": combos,
-            "total": total_combos,
-            "response": self.last_response,
+            "combos": if coached { Some(combos) } else { None },
+            "last_combos": if coached { self.last_combos } else { None },
+            "total": if coached { Some(total_combos) } else { None },
+            "response": if coached { self.last_response.clone() } else { None },
         });
 
         let quiz = self.quiz.as_ref().map(|q| q.id);
@@ -1637,6 +1678,7 @@ impl Table {
 
         let mut view = json!({
             "kind": match game { Game::Play(_) => "play", Game::Drill { .. } => "drill" },
+            "sid": self.save.as_ref().map(|s| s.sid.as_str()),
             "phase": phase,
             "mode": self.mode,
             "bb": cfg.big_blind,
@@ -2088,5 +2130,14 @@ mod tests {
             assert_eq!(resp["amount"], min);
             assert_eq!(resp["cells"].as_array().unwrap().len(), 169);
         }
+        // Mode::Off hides live range, combos and response grids.
+        let off = send(&mut table, json!({ "cmd": "mode", "mode": "off" }));
+        assert!(off["view"]["grid"]["now"].is_null());
+        assert!(off["view"]["grid"]["response"].is_null());
+        assert!(off["view"]["grid"]["combos"].is_null());
+        // Guessing against a known opponent is rejected.
+        let mut known = new_table("solid");
+        let err = known.command(&json!({ "cmd": "guess", "style": "nit" }));
+        assert!(err["error"].is_string());
     }
 }

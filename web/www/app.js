@@ -14,14 +14,20 @@ const GRADE_NAMES = [
   ['good', 'good', 'good'], ['close', 'close', 'close'], ['inaccuracy', 'inaccurate', 'inaccurate'],
   ['mistake', 'mistake', 'mistakes'], ['blunder', 'blunder', 'blunders'],
 ];
-// Typical heads-up reference coordinates on the 2D compass:
-// x = aggression (0 passive .. 1 aggressive), y = looseness (0 tight .. 1 loose)
+// Typical heads-up baseline frequencies per archetype (shared by 2D compass & reveal table).
 const ARCHETYPE_COORDS = {
-  station: { x: 0.22, y: 0.80, label: 'STATION', vpip: 0.78, pfr: 0.22, fold: 0.22, agg: 0.24 },
-  maniac:  { x: 0.84, y: 0.86, label: 'MANIAC',  vpip: 0.88, pfr: 0.76, fold: 0.28, agg: 0.78 },
-  nit:     { x: 0.26, y: 0.24, label: 'NIT',     vpip: 0.36, pfr: 0.26, fold: 0.62, agg: 0.32 },
-  solid:   { x: 0.68, y: 0.42, label: 'SOLID',   vpip: 0.62, pfr: 0.50, fold: 0.42, agg: 0.56 },
+  station: { label: 'STATION', vpip: 0.78, pfr: 0.18, fold: 0.20, agg: 0.22 },
+  maniac:  { label: 'MANIAC',  vpip: 0.88, pfr: 0.78, fold: 0.28, agg: 0.74 },
+  nit:     { label: 'NIT',     vpip: 0.34, pfr: 0.24, fold: 0.60, agg: 0.32 },
+  solid:   { label: 'SOLID',   vpip: 0.60, pfr: 0.50, fold: 0.42, agg: 0.52 },
 };
+function compassPoint(plays, agg, raises) {
+  const y = plays != null ? Math.min(0.94, Math.max(0.08, (plays - 0.25) / 0.72)) : 0.5;
+  const a = agg ?? raises ?? 0.45;
+  const r = raises ?? agg ?? 0.45;
+  const x = Math.min(0.94, Math.max(0.08, a * 0.65 + r * 0.35));
+  return { x, y };
+}
 const STORE = { save: 'poker.save', history: 'poker.history', settings: 'poker.settings' };
 const HISTORY_KEPT = 3000;
 const DRILL_FROM = 300;
@@ -35,7 +41,7 @@ const S = {
   info: null,
   page: 'table',       // 'hub' | 'table' | 'drills' | 'opponents'
   lens: 'decide',      // mobile lens: 'decide' | 'range' | 'read'
-  spectrumTab: 'auto', // 'auto' | 'log'
+  spectrumTab: 'auto', // 'auto' | 'autopsy' | 'log'
   rangeTab: 'auto',    // 'auto' | 'likelihood' | 'response'
   settings: { fourColour: true, fast: false, apiKey: '', model: '', ...load(STORE.settings, {}) },
   history: [],
@@ -48,6 +54,7 @@ const S = {
   drawn: { hand: null, board: [], shown: false, sections: {} },
   botTimer: null,
   summaryId: null,
+  reportOpened: false,
 };
 
 function load(key, fallback) {
@@ -234,7 +241,7 @@ function afterDraw(view) {
   if (view.phase === 'bot') {
     S.botTimer = setTimeout(() => run({ cmd: 'bot' }), S.settings.fast || calm.matches ? 120 : 680);
   }
-  if (view.phase === 'over' && view.report && !$('dlg-report').open && S.page === 'table') {
+  if (view.phase === 'over' && view.report && !S.reportOpened && !$('dlg-report').open && S.page === 'table') {
     openReport();
   }
 }
@@ -334,41 +341,53 @@ function drawTopTelemetry(view) {
 
 function drawFunnel(view) {
   const t = view.table;
-  const funnel = t.funnel ?? [];
-  // Map narration lines by street prefix ("Preflop: ...", "Flop 5d 9s 8c: ...")
-  const byStreet = new Map();
+  const funnelByStreet = new Map((t.funnel ?? []).map((f) => [f.street.toLowerCase(), f]));
+  const streets = [];
   for (const line of t.log) {
     const at = line.indexOf(':');
     const head = at > 0 ? line.slice(0, at) : line;
     const streetWord = head.split(' ')[0];
-    byStreet.set(streetWord.toLowerCase(), {
+    const key = streetWord.toLowerCase();
+    streets.push({
+      street: streetWord,
       head,
       body: at > 0 ? line.slice(at + 1).trim() : '',
+      step: funnelByStreet.get(key) ?? null,
     });
   }
+  if (!streets.length) {
+    for (const step of (t.funnel ?? [])) {
+      streets.push({ street: step.street, head: step.street, body: '', step });
+    }
+  }
 
-  const rows = funnel.map((step, idx) => {
-    const isCurrent = idx === funnel.length - 1;
-    const nar = byStreet.get(step.street.toLowerCase());
-    const share = step.total > 0 ? step.to / step.total : 1;
-    const boardTxt = nar && nar.head.includes(' ')
-      ? miniCards(t.board.slice(0, step.street === 'Flop' ? 3 : step.street === 'Turn' ? 4 : 5))
+  const rows = streets.map((item, idx) => {
+    const isCurrent = idx === streets.length - 1;
+    const step = item.step;
+    const hasCombos = step && step.total != null && step.total > 0;
+    const share = hasCombos ? step.to / step.total : null;
+    const boardTxt = item.head.includes(' ')
+      ? miniCards(t.board.slice(0, item.street === 'Flop' ? 3 : item.street === 'Turn' ? 4 : 5))
       : '';
     const doneCls = isCurrent && view.outcome ? 'is-done' : isCurrent ? 'is-current' : '';
-    const actionsText = nar?.body
-      ? esc(nar.body)
+    const actionsText = item.body
+      ? esc(item.body)
       : (isCurrent && view.phase === 'hero'
         ? (view.legal?.to_call > 0 ? `<b>Your turn</b> · Face ${chips(view.legal.to_call)}` : '<b>Your turn</b> · Free to check')
         : 'Waiting…');
+    const barHTML = hasCombos
+      ? `<div class="funnel-bar-wrap">
+          <div class="funnel-track"><div class="funnel-fill" style="width:${Math.max(4, Math.round(share * 100))}%"></div></div>
+          <span class="funnel-combos">${step.from !== step.to ? `${step.from}→` : ''}${step.to} (${pct(share)})</span>
+        </div>`
+      : '';
+    const potTxt = step?.pot != null ? `<span class="funnel-pot">Pot ${chips(step.pot)}</span>` : '';
     return `<div class="funnel-row ${doneCls}">
       <div class="funnel-top">
-        <span class="funnel-street">${esc(step.street)} ${boardTxt}</span>
-        <span class="funnel-pot">Pot ${chips(step.pot)}</span>
+        <span class="funnel-street">${esc(item.street)} ${boardTxt}</span>
+        ${potTxt}
       </div>
-      <div class="funnel-bar-wrap">
-        <div class="funnel-track"><div class="funnel-fill" style="width:${Math.max(4, Math.round(share * 100))}%"></div></div>
-        <span class="funnel-combos">${step.from !== step.to ? `${step.from}→` : ''}${step.to} (${pct(share)})</span>
-      </div>
+      ${barHTML}
       <div class="funnel-actions">${actionsText}</div>
     </div>`;
   }).join('');
@@ -377,8 +396,8 @@ function drawFunnel(view) {
   const spr = (eff / Math.max(1, t.pot)).toFixed(1);
   put('mod-funnel', `
     <div class="mod-head">
-      <span class="eyebrow">Hand Funnel · Range Compression</span>
-      <span class="badge">${plural(funnel.length, 'street')}</span>
+      <span class="eyebrow">${view.mode === 'off' ? 'Hand Action Line' : 'Hand Funnel · Range Compression'}</span>
+      <span class="badge">${plural(streets.length, 'street')}</span>
     </div>
     <div class="funnel-list">${rows || '<p class="dim">Dealing…</p>'}</div>
     <div class="funnel-top" style="margin-top:8px;padding-top:6px;border-top:1px solid var(--line)">
@@ -491,18 +510,16 @@ function compassSVG(seen, revealedStyle) {
   const toY = (v) => padY + (1 - Math.min(1, Math.max(0, v))) * (H - 2 * padY);
 
   const refs = Object.entries(ARCHETYPE_COORDS).map(([key, c]) => {
-    const cx = toX(c.x), cy = toY(c.y);
+    const pt = compassPoint(c.vpip, c.agg, c.pfr);
+    const cx = toX(pt.x), cy = toY(pt.y);
     const active = revealedStyle === key;
-    return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${active ? 4.5 : 3}" fill="${active ? '#D4A853' : 'rgba(255,255,255,0.18)'}"/>`;
+    return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${active ? 4.5 : 3}" fill="${active ? '#D4A853' : 'rgba(255,255,255,0.22)'}"/>`;
   }).join('');
 
   let dot = '';
   if (seen && seen.hands > 0) {
-    // Map observed VPIP (plays) to looseness [0..1] and aggression/raises to X [0..1]
-    const loose = seen.plays != null ? Math.min(0.95, Math.max(0.08, (seen.plays - 0.20) / 0.78)) : 0.5;
-    const aggBase = seen.aggression ?? seen.raises ?? 0.45;
-    const aggr = Math.min(0.95, Math.max(0.08, aggBase));
-    const cx = toX(aggr), cy = toY(loose);
+    const pt = compassPoint(seen.plays, seen.aggression, seen.raises);
+    const cx = toX(pt.x), cy = toY(pt.y);
     // Uncertainty circle shrinks as hand sample grows (1 -> 25+ hands)
     const radius = Math.max(11, 34 - Math.min(25, seen.hands) * 0.9);
     dot = `
@@ -510,7 +527,8 @@ function compassSVG(seen, revealedStyle) {
       <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.5" fill="#E8C476" stroke="#0D0F0E" stroke-width="1.5"/>`;
   } else if (revealedStyle && ARCHETYPE_COORDS[revealedStyle]) {
     const c = ARCHETYPE_COORDS[revealedStyle];
-    const cx = toX(c.x), cy = toY(c.y);
+    const pt = compassPoint(c.vpip, c.agg, c.pfr);
+    const cx = toX(pt.x), cy = toY(pt.y);
     dot = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="16" fill="rgba(212,168,83,0.14)" stroke="rgba(212,168,83,0.5)" stroke-width="1"/>
       <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.5" fill="#E8C476"/>`;
   }
@@ -631,7 +649,7 @@ function claudeStripHTML(view, review) {
 
   let body = '';
   if (coachMsg) {
-    body = `<p class="claude-text">${streamText ? esc(streamText) : '<span class="dim">Claude is thinking…</span>'}</p>`;
+    body = `<p class="claude-text" data-stream-id="${coachMsg.id}">${streamText ? esc(streamText) : 'Claude is thinking…'}</p>`;
   } else if (review?.points?.length) {
     body = `<ul class="claude-points">${review.points.slice(0, 2).map((p) => `<li>${esc(p)}</li>`).join('')}</ul>`;
   }
@@ -657,18 +675,29 @@ function claudeStripHTML(view, review) {
 function coachLogHTML(view) {
   const items = view.feed.slice(-40).map((item) => {
     if (item.kind === 'review') {
+      const badgeCls = item.grade === 'good' || item.grade === 'close' ? 'sage' : item.grade === 'inaccuracy' ? 'amber' : 'crimson';
+      const evRows = !item.note && item.rows?.length
+        ? `<div class="log-ev-rows">${item.rows.slice(0, 4).map((row) =>
+          `<div class="log-ev-row ${row.best ? 'is-best' : ''} ${row.chosen ? 'is-chosen' : ''}">` +
+          `<span>${esc(row.name)}${row.chosen ? ' ★' : ''}</span>` +
+          `<span>${row.best ? 'BEST' : minus(row.gap_text ?? '')}${row.folds != null ? ` · f${pct(row.folds)}` : ''}</span></div>`).join('')}</div>`
+        : '';
+      const reasons = item.note
+        ? `<p class="dim" style="margin:4px 0 0;font-size:12px">${esc(item.note)}</p>`
+        : (item.points?.length ? `<ul class="claude-points" style="margin-top:4px">${item.points.map((p) => `<li>${esc(p)}</li>`).join('')}</ul>` : '');
       return `<div class="log-card">
         <div class="mod-head" style="margin-bottom:4px">
-          <span class="badge badge-${item.grade === 'good' || item.grade === 'close' ? 'sage' : item.grade === 'inaccuracy' ? 'amber' : 'crimson'}">${esc(item.label)}</span>
+          <span class="badge badge-${badgeCls}">${esc(item.label)}</span>
           <span class="mono dim" style="font-size:11px">${esc(item.street)} · ${esc(item.action)}${item.loss > 0 ? ` · −${esc(item.loss_text)}` : ''}</span>
         </div>
         <div class="dim" style="font-size:12px">${esc(item.headline)} (${pct(item.equity)} eq)</div>
+        ${evRows}${reasons}
       </div>`;
     }
     if (item.kind === 'you') return `<div class="log-card is-you">${esc(item.text)}</div>`;
     if (item.kind === 'coach') {
       const txt = S.streams.get(item.id) ?? item.text;
-      return `<div class="log-card is-coach"><div class="eyebrow brass" style="margin-bottom:4px">Claude</div>${esc(txt || 'Thinking…')}</div>`;
+      return `<div class="log-card is-coach"><div class="eyebrow brass" style="margin-bottom:4px">Claude</div><span data-stream-id="${item.id}">${esc(txt || 'Thinking…')}</span></div>`;
     }
     if (item.kind === 'hand') {
       return `<div class="log-card is-system"><b class="${signCls(item.net)}">${esc(item.text)}</b>${item.lost_text ? ` · ${esc(item.lost_text)} given up` : ''}</div>`;
@@ -685,12 +714,15 @@ function drawSpectrum(view) {
   const lastReview = view.last_review_id != null
     ? view.feed.find((i) => i.id === view.last_review_id)
     : null;
-  const showAutopsy = (view.phase === 'next' || view.phase === 'over' || (view.phase === 'bot' && lastReview)) && Boolean(lastReview);
+  const naturalAutopsy = (view.phase === 'next' || view.phase === 'over' || (view.phase === 'bot' && lastReview)) && Boolean(lastReview);
+  const showAutopsy = Boolean(lastReview) && (S.spectrumTab === 'autopsy' || (S.spectrumTab === 'auto' && naturalAutopsy));
+  const hasPrevTab = view.phase === 'hero' && Boolean(lastReview);
   const header = `
     <div class="mod-head">
       <span class="eyebrow">${S.spectrumTab === 'log' ? 'Coach & Session Log' : showAutopsy ? 'In-Place EV Spectrum Autopsy' : 'Decision Geometry Spectrum'}</span>
       <div class="pill-toggle">
-        <button type="button" class="${S.spectrumTab === 'auto' ? 'is-on' : ''}" data-spectab="auto">${showAutopsy ? 'Autopsy' : 'Spectrum'}</button>
+        <button type="button" class="${S.spectrumTab === 'auto' ? 'is-on' : ''}" data-spectab="auto">${naturalAutopsy ? 'Autopsy' : 'Spectrum'}</button>
+        ${hasPrevTab ? `<button type="button" class="${S.spectrumTab === 'autopsy' ? 'is-on' : ''}" data-spectab="autopsy">Last Autopsy</button>` : ''}
         <button type="button" class="${S.spectrumTab === 'log' ? 'is-on' : ''}" data-spectab="log">Coach Log</button>
       </div>
     </div>`;
@@ -737,8 +769,9 @@ function drawSpectrum(view) {
       </div>`;
     }).join('');
 
+    const costCls = r.grade === 'close' ? 'dim' : r.grade === 'inaccuracy' ? 'cost' : 'neg';
     const costLine = r.loss > 0
-      ? `<div class="autopsy-cost ${r.grade === 'inaccuracy' ? 'cost' : 'neg'}">−${esc(r.loss_text.replace(' of the pot', ' pot'))}<small>−${bb(r.loss_bb ?? 0)}</small></div>`
+      ? `<div class="autopsy-cost ${costCls}">−${esc(r.loss_text.replace(' of the pot', ' pot'))}<small>−${bb(r.loss_bb ?? 0)}</small></div>`
       : `<div class="autopsy-cost pos">Optimal${r.run >= 3 ? `<small>×${r.run} streak</small>` : ''}</div>`;
 
     const verdictTitle = r.points?.[0] ?? r.note ?? `${r.action} reviewed.`;
@@ -785,8 +818,7 @@ function drawSpectrum(view) {
       S.bet = amount;
       r.presets.forEach((p, idx) => {
         const added = Math.max(0, p.amount - view.table.hero.bet);
-        const betSize = Math.max(1, p.amount - legal.opp_commit);
-        const beFold = betSize / (legal.pot + legal.to_call + betSize);
+        const beFold = added / Math.max(1, legal.pot + added);
         const newPot = legal.pot + added + Math.max(0, p.amount - legal.opp_commit);
         const remStack = Math.max(0, Math.min(view.table.hero.stack - added, view.table.bot.stack - Math.max(0, p.amount - legal.opp_commit)));
         const newSpr = (remStack / Math.max(1, newPot)).toFixed(1);
@@ -821,8 +853,9 @@ function drawSpectrum(view) {
           <div class="spec-sub">${sub}</div>
         </div>`;
       } else {
+        const maskText = live ? 'Unpriced (&gt;2× pot)' : 'EV hidden · [N]';
         inner = `<div class="spec-geo"><span>${col.geo1}</span><span class="muted">${col.geo2}</span></div>
-          ${view.mode !== 'off' ? '<div class="spec-mask">EV hidden · [N]</div>' : ''}`;
+          ${view.mode !== 'off' ? `<div class="spec-mask">${maskText}</div>` : ''}`;
       }
       return `<button type="button" class="spec-col ${cls}" data-col-kind="${col.kind}" ${dataAttr}>
         <div>
@@ -850,7 +883,15 @@ function drawSpectrum(view) {
         : ''}
     </div>`;
 
-    put('mod-spectrum', `${header}${socraticHTML(view)}<div class="spectrum-grid">${colHTML}</div>${commit}`);
+    const whisper = lastReview
+      ? `<button type="button" class="last-whisper" data-spectab="autopsy">
+          <span class="last-whisper-main"><span class="badge badge-${lastReview.grade === 'good' || lastReview.grade === 'close' ? 'sage' : lastReview.grade === 'inaccuracy' ? 'amber' : 'crimson'}">${esc(lastReview.label)}</span>` +
+          `<span>${esc(lastReview.street)}: ${esc(lastReview.action)}${lastReview.loss > 0 ? ` (−${esc(lastReview.loss_text.replace(' of the pot', ' pot'))})` : ''}</span></span>
+          <span class="mono">Inspect <kbd>D</kbd></span>
+        </button>`
+      : '';
+
+    put('mod-spectrum', `${header}${whisper}${socraticHTML(view)}<div class="spectrum-grid">${colHTML}</div>${commit}`);
     syncSlider();
     return;
   }
@@ -864,6 +905,7 @@ function drawSpectrum(view) {
 }
 
 function setBet(amount, from) {
+  if (!Number.isFinite(amount)) return;
   const legal = S.view?.legal;
   if (!legal?.raise) return;
   const r = legal.raise;
@@ -893,12 +935,21 @@ function syncSlider() {
 // ---- Lower Right: Action-Linked 13×13 Range Anatomy -----------------------
 
 function drawRange(view) {
-  const live = S.showNumbers || view.phase === 'next' || view.phase === 'over' || view.mode === 'off';
-  const hasResp = Boolean(view.grid.response) && live;
+  if (view.mode === 'off') {
+    put('mod-range', `
+      <div class="mod-head">
+        <span class="eyebrow">Villain Range Anatomy</span>
+        <span class="badge">Coach Off</span>
+      </div>
+      <div class="loading"><p class="dim">Coach is off — just the cards. Switch mode above to inspect Bayesian ranges.</p></div>`);
+    return;
+  }
+  const live = S.showNumbers || view.phase === 'next' || view.phase === 'over';
+  const hasResp = Boolean(view.grid.response) && (live || view.phase === 'bot');
   const respMode = hasResp && (S.rangeTab === 'response' || (S.rangeTab === 'auto' && view.phase !== 'hero'));
   const grid = live ? view.grid.now : view.grid.last;
   const read = live ? (view.spot?.read ?? view.last_read) : view.last_read;
-  const combos = view.grid.combos ?? 0;
+  const combos = live ? (view.grid.combos ?? 0) : (view.grid.last_combos ?? 0);
 
   let cells = '';
   for (let r = 0; r < 13; r++) {
@@ -988,7 +1039,9 @@ function lifetime(filterKey = null) {
   let decisions = 0;
   let lost = 0;
 
+  const activeMysterySid = S.view?.opponent?.hidden ? S.view.sid : null;
   for (const entry of recent) {
+    const maskedMystery = Boolean(activeMysterySid && entry.sid === activeMysterySid);
     entry.dec.forEach((d, i) => {
       decisions++;
       lost += d.loss;
@@ -1001,7 +1054,8 @@ function lifetime(filterKey = null) {
       line.count++;
       line.loss += d.loss / bigBlind;
       leaks.set(key, line);
-      if (entry.dec.length === entry.mine && (!filterKey || filterKey === key)) {
+      // Do not spoil an active Mystery session's hidden archetype in the drill queue.
+      if (!maskedMystery && entry.dec.length === entry.mine && (!filterKey || filterKey === key)) {
         let parsed = null;
         try { parsed = JSON.parse(entry.rec); } catch { /* ignore */ }
         spots.push({
@@ -1127,7 +1181,7 @@ function drawHub(view) {
     </div>
 
     <div class="grid-4">
-      <button type="button" class="mode-card" data-quick-start="mystery">
+      <button type="button" class="mode-card" data-quick-start="mystery" data-quick-mode="teach">
         <div class="mod-head" style="margin:0"><h3>Mystery Heads-Up</h3><span class="badge badge-brass">Default</span></div>
         <p>Face a hidden archetype. Deduce who you are playing from the 2D Read Compass and adjust.</p>
         <span class="mono muted" style="font-size:11px">100bb · Teach Mode →</span>
@@ -1393,6 +1447,7 @@ function toast(text) {
 }
 
 function openNew() {
+  if (!S.info) return;
   const kinds = [
     { name: 'mystery', blurb: 'One of the four archetypes chosen in secret. Read it on the 2D compass; revealed when the session ends.' },
     ...S.info.styles,
@@ -1402,7 +1457,7 @@ function openNew() {
     `<span><b>${cap(k.name)}</b><small>${esc(k.blurb.replace(/^A [^:]+: /, '').replace(/^./, (c) => c.toUpperCase()))}</small></span></label>`).join('');
   const playing = S.view?.kind === 'play' && S.view.phase !== 'over' && S.view.session.hands > 0;
   $('new-note').hidden = !playing;
-  if (S.view?.mode) $('new-form').elements.mode.value = S.view.mode;
+  if (S.view?.kind === 'play' && S.view.mode) $('new-form').elements.mode.value = S.view.mode;
   $('dlg-new').showModal();
 }
 
@@ -1411,9 +1466,10 @@ function randomSeed() {
   return ((BigInt(a) << 21n) ^ BigInt(b)).toString();
 }
 
-async function newSession({ opponent = 'mystery', mode = S.view?.mode ?? 'teach', stack = 100, seed = '' } = {}) {
+async function newSession({ opponent = 'mystery', mode = (S.view?.kind === 'play' ? S.view.mode : 'teach'), stack = 100, seed = '' } = {}) {
   const chosen = String(seed).trim() || randomSeed();
   S.summaryId = null;
+  S.reportOpened = false;
   setPage('table');
   await run({ cmd: 'new', seed: chosen, sid: `${chosen}-${Date.now().toString(36)}`, opponent, mode, stack: Number(stack) });
 }
@@ -1436,13 +1492,18 @@ function reportHTML(r) {
       ${o.guess ? `<p style="margin:0" class="${o.right ? 'pos' : 'neg'}"><b>You read ${esc(cap(o.guess))}: ${o.right ? 'Right!' : 'Not this time.'}</b></p>` : ''}
     </div>`;
   }
-  html += `<div class="log-card is-coach" id="report-coach" style="margin-top:12px" hidden></div>`;
+  const summaryText = S.summaryId != null
+    ? (S.streams.get(S.summaryId) ?? S.view?.feed.find((i) => i.id === S.summaryId)?.text ?? '')
+    : '';
+  html += `<div class="log-card is-coach" id="report-coach" style="margin-top:12px" ${summaryText ? '' : 'hidden'}>` +
+    `${summaryText ? `<div class="eyebrow brass" style="margin-bottom:4px">Claude Summary</div>${esc(summaryText)}` : ''}</div>`;
   return html;
 }
 
 function openReport() {
   const r = S.view?.report;
   if (!r) return;
+  S.reportOpened = true;
   $('report-title').textContent = r.kind === 'drill' ? 'Drill complete' : 'Session report';
   $('report-body').innerHTML = reportHTML(r);
   $('report-actions').innerHTML = r.kind === 'drill'
@@ -1455,15 +1516,18 @@ function openReport() {
 }
 
 async function startDrill(filterKey = null, singleSpot = null) {
+  if (!S.info) return;
   const all = lifetime(filterKey);
   const chosen = singleSpot ? [singleSpot] : all.spots;
   if (!chosen.length) return toast('Finish a few coached hands first to build drill spots.');
+  S.reportOpened = false;
   toast('Loading drill spots…');
   setPage('table');
   await run({ cmd: 'drill', spots: chosen.map(({ rec, i }) => ({ rec, i })) });
 }
 
 async function resume() {
+  S.reportOpened = false;
   const save = load(STORE.save, null);
   if (save) {
     S.history = await hands.all();
@@ -1536,7 +1600,15 @@ function explain(kind, text = '', review = undefined) {
     if (kind === 'summary') S.summaryId = chat.id;
     const onText = (soFar) => {
       S.streams.set(chat.id, soFar);
-      if (S.view) drawSpectrum(S.view);
+      const target = document.querySelector(`[data-stream-id="${chat.id}"]`);
+      if (target) {
+        const sc = $('feed-scroll');
+        const pinned = sc ? (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60) : false;
+        target.textContent = soFar;
+        if (pinned && sc) sc.scrollTop = sc.scrollHeight;
+      } else if (S.view && document.activeElement?.id !== 'ask-input') {
+        drawSpectrum(S.view);
+      }
       const slot = $('report-coach');
       if (kind === 'summary' && slot) {
         slot.hidden = false;
@@ -1622,7 +1694,7 @@ document.addEventListener('click', (event) => {
     if (!S.settings.apiKey) return openSettings();
     S.spectrumTab = 'log';
     explain('free', el.dataset.quick);
-  } else if (el.dataset.quickStart) newSession({ opponent: el.dataset.quickStart });
+  } else if (el.dataset.quickStart) newSession({ opponent: el.dataset.quickStart, ...(el.dataset.quickMode ? { mode: el.dataset.quickMode } : {}) });
   else if (el.dataset.drillLeak) startDrill(el.dataset.drillLeak);
   else if (el.dataset.drillOne != null) {
     const spot = lifetime().spots[Number(el.dataset.drillOne)];
@@ -1765,11 +1837,20 @@ document.addEventListener('keydown', (event) => {
     case 'Escape': if (quiz) doIt('skip'); break;
     case 'n': if (view.mode !== 'off') doIt('peek'); break;
     case 'd':
-      S.spectrumTab = S.spectrumTab === 'log' ? 'auto' : 'log';
+      if (view.phase === 'hero' && view.last_review_id != null) {
+        S.spectrumTab = S.spectrumTab === 'autopsy' ? 'auto' : 'autopsy';
+      } else {
+        S.spectrumTab = S.spectrumTab === 'log' ? 'auto' : 'log';
+      }
       drawSpectrum(view);
       break;
     case '/': case 't':
+      if (view.mode === 'off') break;
       setLens('decide');
+      if (!$('ask-input')) {
+        S.spectrumTab = 'log';
+        drawSpectrum(view);
+      }
       $('ask-input')?.focus();
       break;
     case '?': case 'h': doIt('help'); break;

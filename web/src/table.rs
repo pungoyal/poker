@@ -3,7 +3,7 @@
 //! page does the timing, the storage and the network.
 
 use poker::analysis::{Decision, Leak, analyse_with, decisions};
-use poker::bot::{Bot, STYLES, StyleBot, by_name};
+use poker::bot::{Bot, CustomTendencies, STYLES, Style, StyleBot, by_name};
 use poker::cards::{Card, Rng};
 use poker::chat::{Ask, Chat, Role, SYSTEM, facts, session_facts};
 use poker::coach::{
@@ -66,6 +66,14 @@ struct Entry {
     dec: Vec<Dec>,
 }
 
+/// A user-fitted home-game opponent profile stored alongside a saved session.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct CustomProfile {
+    name: String,
+    #[serde(flatten)]
+    tendencies: CustomTendencies,
+}
+
 /// Everything needed to resume a session, apart from its finished hands
 /// (which the page keeps as [`Entry`]s): replaying them rebuilds the rest.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -75,10 +83,12 @@ struct Save {
     sid: String,
     /// The session seed, as text: it does not fit a JavaScript number.
     seed: String,
-    /// What was asked for: "mystery" or a style.
+    /// What was asked for: "mystery", "custom" or a style.
     opponent: String,
     /// The style actually played.
     bot: String,
+    #[serde(default)]
+    custom: Option<CustomProfile>,
     mode: Mode,
     stack_bb: u32,
     hands_done: u64,
@@ -612,12 +622,22 @@ impl Table {
             .as_str()
             .unwrap_or("mystery")
             .to_string();
-        let bot = match opponent.as_str() {
+        let (bot, custom) = match opponent.as_str() {
             "mystery" => {
                 let pick = Rng::new(seed ^ 0x5717E).below(STYLES.len() as u64);
-                STYLES[pick as usize].name.to_string()
+                (STYLES[pick as usize].name.to_string(), None)
             }
-            name if STYLES.iter().any(|s| s.name == name) => name.to_string(),
+            "custom" => {
+                let mut profile: CustomProfile = serde_json::from_value(command["custom"].clone())
+                    .map_err(|e| format!("bad custom opponent: {e}"))?;
+                let trimmed = profile.name.trim();
+                if trimmed.is_empty() {
+                    return Err("a custom opponent needs a name".into());
+                }
+                profile.name = trimmed.chars().take(32).collect();
+                ("custom".to_string(), Some(profile))
+            }
+            name if STYLES.iter().any(|s| s.name == name) => (name.to_string(), None),
             other => return Err(format!("unknown opponent '{other}'")),
         };
         let mode = match &command["mode"] {
@@ -633,6 +653,7 @@ impl Table {
             seed: seed.to_string(),
             opponent,
             bot,
+            custom,
             mode,
             stack_bb: match &command["stack"] {
                 Value::Null => 100,
@@ -692,13 +713,19 @@ impl Table {
             stack: save.stack_bb * default.big_blind,
             ..default
         };
-        let bot: Box<dyn Bot> = Box::new(StyleBot::new(
+        let bot_style = if save.bot == "custom" {
+            let profile = save
+                .custom
+                .as_ref()
+                .ok_or("a custom session needs its profile")?;
+            Style::from_tendencies(profile.tendencies)
+        } else {
             STYLES
                 .into_iter()
                 .find(|s| s.name == save.bot)
-                .ok_or("unknown opponent")?,
-            seed ^ 0xB07,
-        ));
+                .ok_or("unknown opponent")?
+        };
+        let bot: Box<dyn Bot> = Box::new(StyleBot::new(bot_style, seed ^ 0xB07));
         let mut session = Session::new(cfg, bot, seed);
         if save.opponent == "mystery" {
             session.hide_opponent();
@@ -1703,11 +1730,21 @@ impl Table {
             Game::Play(session) => {
                 let hidden = session.opponent_hidden() && !self.over;
                 let style = session.bot().style().filter(|_| !hidden);
+                let custom = self.save.as_ref().and_then(|s| s.custom.as_ref());
+                let label = if hidden {
+                    "mystery"
+                } else if let Some(profile) = custom {
+                    profile.name.as_str()
+                } else {
+                    session.bot_name()
+                };
                 view["hand_no"] = json!(session.hand_no());
                 view["seed"] = json!(session.seed().to_string());
                 view["opponent"] = json!({
-                    "label": if hidden { "mystery" } else { session.bot_name() },
+                    "label": label,
                     "hidden": hidden,
+                    "custom": custom.is_some(),
+                    "profile": custom,
                     "blurb": style.map(|s| s.blurb),
                     "counter": style.map(|s| s.counter),
                     "seen": observed_json(&session.observed()),
@@ -2139,5 +2176,37 @@ mod tests {
         let mut known = new_table("solid");
         let err = known.command(&json!({ "cmd": "guess", "style": "nit" }));
         assert!(err["error"].is_string());
+    }
+
+    #[test]
+    fn custom_friend_profile_plays_and_restores() {
+        let mut table = Table::default();
+        let reply = send(
+            &mut table,
+            json!({
+                "cmd": "new",
+                "seed": "42",
+                "opponent": "custom",
+                "mode": "full",
+                "custom": {
+                    "name": "Friday Dave",
+                    "vpip": 0.78,
+                    "pfr": 0.16,
+                    "fold": 0.22,
+                    "aggression": 0.24,
+                    "bet_size": 0.5
+                }
+            }),
+        );
+        assert_eq!(reply["view"]["opponent"]["label"], "Friday Dave");
+        assert_eq!(reply["view"]["opponent"]["custom"], true);
+        let (_, save, entries) = play(&mut table, 2);
+        let mut resumed = Table::default();
+        let r2 = send(
+            &mut resumed,
+            json!({ "cmd": "restore", "save": save, "hands": entries }),
+        );
+        assert_eq!(r2["view"]["opponent"]["label"], "Friday Dave");
+        assert_eq!(r2["view"]["session"]["hands"], 2);
     }
 }

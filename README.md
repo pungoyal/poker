@@ -186,7 +186,7 @@ every action), which replays to the same result.
 | 4 | Opponent styles (station, nit, maniac), a mystery opponent to read, one-key questions and scannable reviews | ✅ done |
 | 5 | A web front end: the table in the browser, on a laptop or a phone, online or off | ✅ done |
 | 6 | Tables of three to nine players, with positions, limpers and multiway pots | planned |
-| 7 | Opponents fitted to real players from hands you log after a game | planned |
+| 7 | Opponents fitted to real players from hands you log after a game | ✅ done |
 | 8 | Later streets played out rather than estimated; a solver baseline | planned |
 
 Ideas and help on any of these are welcome: see [Contributing](#contributing).

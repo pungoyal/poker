@@ -4,9 +4,11 @@
 //! is to fold, check or call, and bet or raise with any given hand. The coach
 //! uses that to work out which hands the bot can hold after its actions.
 
-use crate::cards::{Card, Rng};
+use crate::cards::Card;
+use crate::cards::Rng;
 use crate::game::{Action, HandState, Street};
 use crate::range::Strengths;
+use serde::{Deserialize, Serialize};
 
 /// Chances of the three kinds of response. They sum to one.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -294,6 +296,70 @@ pub const MANIAC: Style = Style {
 
 /// Every style, the sound one first.
 pub const STYLES: [Style; 4] = [SOLID, STATION, NIT, MANIAC];
+
+/// Observable tendencies used to fit a custom home-game opponent.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CustomTendencies {
+    /// Share of hands played voluntarily before the flop (`0.15..=0.95`).
+    pub vpip: f64,
+    /// Share of hands raised before the flop (`0.05..=vpip`).
+    pub pfr: f64,
+    /// Share of postflop bets folded to (`0.10..=0.80`).
+    pub fold: f64,
+    /// Postflop aggression share (`bets / (bets + calls)`, `0.10..=0.90`).
+    pub aggression: f64,
+    /// Typical postflop bet size as a share of the pot (`0.33..=1.25`).
+    pub bet_size: f64,
+}
+
+impl Style {
+    /// Fits a playable [`Style`] from observed home-game tendencies.
+    pub fn from_tendencies(t: CustomTendencies) -> Style {
+        let vpip = t.vpip.clamp(0.15, 0.95);
+        let pfr = t.pfr.clamp(0.05, vpip);
+        let fold = t.fold.clamp(0.10, 0.80);
+        let agg = t.aggression.clamp(0.10, 0.90);
+        let bet_size = t.bet_size.clamp(0.33, 1.25);
+        let (blurb, counter) = if vpip < 0.48 {
+            (
+                "Custom tight profile: enters few pots and leans toward stronger hands.",
+                "Steal blinds aggressively and pressure checked flops; respect heavy action.",
+            )
+        } else if pfr < 0.30 && (fold < 0.32 || agg < 0.35) {
+            (
+                "Custom loose-passive profile: limps and calls wide, rarely raises light.",
+                "Value-bet thinly and size up strong hands; cut pure bluffs.",
+            )
+        } else if pfr > 0.58 && agg > 0.55 {
+            (
+                "Custom loose-aggressive profile: raises wide and fires frequent bluffs.",
+                "Trap strong hands and call down lighter; let it bluff off chips.",
+            )
+        } else {
+            (
+                "Custom balanced profile fitted to your home-game observations.",
+                "Focus on pot geometry, equity, and targeted exploits from its specific leaks.",
+            )
+        };
+        Style {
+            name: "custom",
+            blurb,
+            counter,
+            open: pfr.clamp(0.10, 0.95),
+            limp: (vpip - pfr).clamp(0.0, 0.85),
+            iso: (pfr * 0.65).clamp(0.06, 0.70),
+            defend: (0.45 + vpip * 1.15).clamp(0.45, 1.55),
+            reraise: (0.08 + pfr * 0.40).clamp(0.08, 0.50),
+            reraise_bluff: ((agg - 0.35).max(0.0) * 1.6).clamp(0.0, 1.0),
+            value: (0.88 - agg * 0.22).clamp(0.66, 0.88),
+            thin: (0.12 + agg * 0.55).clamp(0.10, 0.65),
+            bluff: (0.15 + agg * 2.2).clamp(0.10, 2.3),
+            call: ((fold - 0.42) * 0.75).clamp(-0.28, 0.25),
+            raise: (0.30 + agg * 1.8).clamp(0.25, 2.0),
+            bet_size,
+        }
+    }
+}
 
 /// The style with this name, if there is one.
 pub fn style_named(name: &str) -> Option<Style> {
@@ -722,5 +788,50 @@ mod tests {
         let vs_station = match_up(0, 2, hands);
         assert!(vs_random > 0.0, "solid vs random: {vs_random}bb");
         assert!(vs_station > 0.0, "solid vs station: {vs_station}bb");
+    }
+
+    #[test]
+    fn custom_tendencies_produce_valid_mixes() {
+        let profiles = [
+            CustomTendencies {
+                vpip: 0.28,
+                pfr: 0.20,
+                fold: 0.68,
+                aggression: 0.25,
+                bet_size: 0.66,
+            },
+            CustomTendencies {
+                vpip: 0.82,
+                pfr: 0.16,
+                fold: 0.18,
+                aggression: 0.20,
+                bet_size: 0.50,
+            },
+            CustomTendencies {
+                vpip: 0.90,
+                pfr: 0.78,
+                fold: 0.25,
+                aggression: 0.82,
+                bet_size: 1.00,
+            },
+            CustomTendencies {
+                vpip: 0.60,
+                pfr: 0.48,
+                fold: 0.42,
+                aggression: 0.50,
+                bet_size: 0.66,
+            },
+        ];
+        let state = HandState::deal(Config::default(), 0, &shuffled_deck(7));
+        let strengths = Strengths::new(state.board());
+        for t in profiles {
+            let bot = StyleBot::new(Style::from_tendencies(t), 1);
+            assert_eq!(bot.name(), "custom");
+            for i in (0..crate::range::COMBOS).step_by(43) {
+                let mix = bot.tendencies(&state, crate::range::combo(i), &strengths);
+                let sum = mix.fold + mix.passive + mix.aggressive;
+                assert!((sum - 1.0).abs() < 1e-9, "{mix:?}");
+            }
+        }
     }
 }

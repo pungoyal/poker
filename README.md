@@ -29,8 +29,8 @@ drill replays the costliest ones as practice.
 
 It is a static web page. The rules engine, the opponents and the coach are
 compiled to WebAssembly and run in your browser, on a laptop or a phone, online
-or off. Nothing of the game runs on a server and your hands never leave the
-device.
+or off. Nothing of the game runs on a server and your hands stay on the
+device unless you enable the optional Claude coach.
 
 ## Features
 

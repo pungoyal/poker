@@ -610,7 +610,8 @@ impl Spot {
             let base = self.opp_commit.max(self.big_blind);
             format!("to {}", times(amount as f64 / base as f64))
         } else {
-            let share = (amount - self.opp_commit) as f64 / (self.pot + self.to_call) as f64;
+            let share = amount.saturating_sub(self.opp_commit) as f64
+                / (self.pot + self.to_call).max(1) as f64;
             format!("{} pot", percent(share))
         }
     }
@@ -880,7 +881,7 @@ fn reasons(spot: &Spot, action: Action, best: Action) -> Vec<String> {
         if let Action::RaiseTo(amount) = bet
             && let Some(r) = spot.response(amount)
         {
-            let risk = (amount - spot.street_commit) as f64;
+            let risk = amount.saturating_sub(spot.street_commit) as f64;
             let needed = risk / (risk + pot);
             let called = percent(r.equity_called);
             if r.fold < 0.005 {
@@ -991,7 +992,7 @@ fn unpriced_bet(spot: &Spot, action: Action) -> String {
     let Action::RaiseTo(amount) = action else {
         unreachable!("only bets go unpriced")
     };
-    let risk = (amount - spot.street_commit) as f64;
+    let risk = amount.saturating_sub(spot.street_commit) as f64;
     let pot = spot.pot as f64;
     if spot.equity >= 0.5 {
         format!(

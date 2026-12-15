@@ -33,6 +33,7 @@ const CARD_RE = /^[2-9TJQKA][cdhs]$/;
 const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
 const MAX_REC_BYTES = 65_536;
 const MAX_DEC_PER_HAND = 256;
+const MAX_DEC_LOSS = 5e9;
 const DEFAULT_FRIENDS = [
   { id: 'friday-dave', name: 'Friday Dave', note: 'Limps wide, calls down marginal pairs', hands: 42, vpip: 0.76, pfr: 0.16, fold: 0.24, aggression: 0.24, bet_size: 0.50 },
   { id: 'sarah-btn', name: 'Sarah (BTN)', note: 'High 3-bet & polarized river pressure', hands: 28, vpip: 0.72, pfr: 0.64, fold: 0.34, aggression: 0.70, bet_size: 0.80 },
@@ -44,37 +45,48 @@ const STREETS = ['Preflop', 'Flop', 'Turn', 'River'];
 
 // ---- state ----------------------------------------------------------------
 
+function readStorage(storage, key) {
+  try { return storage.getItem(key); } catch { return null; }
+}
+
 function loadSettings() {
   const saved = load(STORE.settings, {});
+  const hasLegacy = saved && typeof saved === 'object' && 'apiKey' in saved;
   const { apiKey: legacyKey, ...rest } = saved && typeof saved === 'object' ? saved : {};
   let apiKey = '';
   let rememberKey = false;
-  try {
-    const sess = sessionStorage.getItem(STORE.apiKey);
-    const pers = localStorage.getItem(STORE.apiKey);
-    if (sess) {
-      apiKey = sess;
-    } else if (pers) {
-      apiKey = pers;
-      rememberKey = true;
-    } else if (typeof legacyKey === 'string' && legacyKey) {
-      apiKey = legacyKey;
-      rememberKey = true;
-      localStorage.setItem(STORE.apiKey, legacyKey);
-      store(STORE.settings, { fourColour: true, fast: false, model: '', ...rest });
-    }
-  } catch { /* storage blocked */ }
+  const sess = readStorage(sessionStorage, STORE.apiKey);
+  const pers = readStorage(localStorage, STORE.apiKey);
+  if (sess) {
+    apiKey = sess;
+  } else if (pers) {
+    apiKey = pers;
+    rememberKey = true;
+  } else if (typeof legacyKey === 'string' && legacyKey) {
+    apiKey = legacyKey;
+    rememberKey = true;
+    try { localStorage.setItem(STORE.apiKey, legacyKey); } catch { /* ignore */ }
+  }
+  if (hasLegacy) {
+    store(STORE.settings, { fourColour: true, fast: false, model: '', ...rest });
+  }
   return { fourColour: true, fast: false, model: '', ...rest, apiKey, rememberKey };
 }
 
 function saveApiKey(key, remember) {
+  let ok = true;
+  try { sessionStorage.removeItem(STORE.apiKey); } catch { ok = false; }
+  try { localStorage.removeItem(STORE.apiKey); } catch { ok = false; }
+  if (!key) {
+    if (!ok) toast('This browser is not letting the page clear your API key.');
+    return ok;
+  }
   try {
-    sessionStorage.removeItem(STORE.apiKey);
-    localStorage.removeItem(STORE.apiKey);
-    if (!key) return;
     (remember ? localStorage : sessionStorage).setItem(STORE.apiKey, key);
+    return true;
   } catch {
     toast('This browser is not letting the page save your API key.');
+    return false;
   }
 }
 
@@ -516,7 +528,7 @@ function drawStage(view) {
   put('mod-stage', `
     <div class="stage-row">
       <div class="seat-pill ${turn === 'bot' ? 'is-turn' : ''}">
-        <span class="seat-avatar" aria-hidden="true">${view.opponent.hidden ? '?' : esc(oppName[0] ?? '?')}</span>
+        <span class="seat-avatar" aria-hidden="true">${view.opponent.hidden ? '?' : esc([...oppName][0] ?? '?')}</span>
         <b>${esc(oppName)}</b>
         ${posBadge(t.bot.button)}
         <span class="seat-stack">${t.bot.stack === 0 && !o ? 'ALL-IN' : chips(t.bot.stack)}</span>
@@ -1187,7 +1199,7 @@ function drawHub(view) {
     <div class="page-head">
       <div>
         <h1>Training Command Center</h1>
-        <p>100% local Rust/WASM Bayesian engine · your hands never leave this device.</p>
+        <p>100% local Rust/WASM Bayesian engine · your hands stay on this device unless you enable Claude.</p>
       </div>
       <div class="page-actions">
         <span class="badge badge-sage">● Local WASM · Offline Ready</span>
@@ -1726,60 +1738,81 @@ function exportHands() {
 }
 
 async function importHands(file) {
-  if (!S.info) return;
+  if (!S.info || S.elsewhere || S.busy) return;
   if (file.size > MAX_IMPORT_BYTES) {
     toast('That file is too large to import (max 10 MB).');
     return;
   }
-  S.history = await hands.all();
-  const seen = new Set(S.history.map((e) => `${e.sid}:${e.no}`));
-  const candidates = [];
-  for (const line of (await file.text()).split('\n')) {
-    if (!line.trim()) continue;
-    if (candidates.length >= HISTORY_KEPT) break;
-    try {
-      const entry = JSON.parse(line);
-      const ok = entry && typeof entry === 'object' &&
-        typeof entry.rec === 'string' && entry.rec.length <= MAX_REC_BYTES &&
-        typeof entry.sid === 'string' && entry.sid.length > 0 && entry.sid.length <= 128 &&
-        Number.isInteger(entry.no) && entry.no >= 0 &&
-        Number.isInteger(entry.mine) && entry.mine >= 0 &&
-        Array.isArray(entry.dec) && entry.dec.length <= MAX_DEC_PER_HAND &&
-        entry.dec.every((d) => d && typeof d === 'object' &&
-          STREETS.includes(d.street) &&
-          Number.isFinite(d.loss) && d.loss >= 0 &&
-          Number.isInteger(d.grade) && d.grade >= 0 && d.grade < S.info.grades.length &&
-          (d.leak == null || (Number.isInteger(d.leak) && d.leak >= 0 && d.leak < S.info.leaks.length)));
-      if (ok && !seen.has(`${entry.sid}:${entry.no}`)) {
-        seen.add(`${entry.sid}:${entry.no}`);
-        candidates.push({
-          sid: entry.sid,
-          no: entry.no,
-          mine: entry.mine,
-          rec: entry.rec,
-          dec: entry.dec.map((d) => ({ street: d.street, grade: d.grade, loss: d.loss, leak: d.leak ?? null })),
-        });
-      }
-    } catch { /* skip malformed lines */ }
-  }
-  let added = [];
-  if (candidates.length) {
-    const reply = await send({ cmd: 'verify', records: candidates.map((e) => e.rec) });
-    if (Array.isArray(reply.valid)) {
-      added = candidates.filter((_, i) => reply.valid[i] === true);
-    }
-  }
-  if (added.length) {
-    try {
-      await hands.add(added, HISTORY_KEPT);
-      tabs?.postMessage({ hands: true });
-    } catch { toast('Could not write imported hands.'); }
+  S.busy++;
+  app.classList.add('busy');
+  try {
     S.history = await hands.all();
+    const seen = new Set(S.history.map((e) => `${e.sid}:${e.no}`));
+    const candidates = [];
+    let rejected = 0;
+    for (const line of (await file.text()).split('\n')) {
+      if (!line.trim()) continue;
+      try {
+        const entry = JSON.parse(line);
+        const ok = entry && typeof entry === 'object' &&
+          typeof entry.rec === 'string' && entry.rec.length <= MAX_REC_BYTES &&
+          typeof entry.sid === 'string' && entry.sid.length > 0 && entry.sid.length <= 128 &&
+          Number.isInteger(entry.no) && entry.no >= 0 &&
+          Number.isInteger(entry.mine) && entry.mine >= 0 &&
+          Array.isArray(entry.dec) && entry.dec.length <= MAX_DEC_PER_HAND &&
+          entry.dec.every((d) => d && typeof d === 'object' &&
+            STREETS.includes(d.street) &&
+            Number.isFinite(d.loss) && d.loss >= 0 && d.loss <= MAX_DEC_LOSS &&
+            Number.isInteger(d.grade) && d.grade >= 0 && d.grade < S.info.grades.length &&
+            (d.leak == null || (Number.isInteger(d.leak) && d.leak >= 0 && d.leak < S.info.leaks.length)));
+        if (!ok) {
+          rejected++;
+          continue;
+        }
+        if (!seen.has(`${entry.sid}:${entry.no}`)) {
+          seen.add(`${entry.sid}:${entry.no}`);
+          candidates.push({
+            sid: entry.sid,
+            no: entry.no,
+            mine: entry.mine,
+            rec: entry.rec,
+            dec: entry.dec.map((d) => ({ street: d.street, grade: d.grade, loss: d.loss, leak: d.leak ?? null })),
+          });
+        }
+      } catch {
+        rejected++;
+      }
+    }
+    const toVerify = candidates.slice(-HISTORY_KEPT);
+    let added = [];
+    if (toVerify.length) {
+      const reply = await send({ cmd: 'verify', records: toVerify.map((e) => e.rec) });
+      if (reply.crashed) {
+        await restartEngine();
+        return;
+      }
+      if (reply.dropped) return;
+      if (Array.isArray(reply.valid)) {
+        added = toVerify.filter((_, i) => reply.valid[i] === true);
+        rejected += toVerify.length - added.length;
+      } else {
+        rejected += toVerify.length;
+      }
+    }
+    if (added.length) {
+      try {
+        await hands.add(added, HISTORY_KEPT);
+        tabs?.postMessage({ hands: true });
+      } catch { toast('Could not write imported hands.'); }
+      S.history = await hands.all();
+    }
+    const note = rejected ? ` (${plural(rejected, 'invalid hand')} skipped)` : '';
+    toast(added.length ? `${plural(added.length, 'hand')} imported${note}.` : `No valid new hands in that file${note}.`);
+    if (S.view) renderAuxPages(S.view);
+  } finally {
+    S.busy--;
+    app.classList.toggle('busy', S.busy > 0);
   }
-  const rejected = candidates.length - added.length;
-  const note = rejected ? ` (${plural(rejected, 'invalid hand')} skipped)` : '';
-  toast(added.length ? `${plural(added.length, 'hand')} imported${note}.` : `No valid new hands in that file${note}.`);
-  if (S.view) renderAuxPages(S.view);
 }
 
 // ---- Claude BYOK streaming ------------------------------------------------
@@ -1978,7 +2011,7 @@ $('dlg-settings').addEventListener('close', (event) => {
   if (val !== 'save') return;
   const form = $('settings-form');
   const apiKey = form.elements.apiKey.value.trim();
-  const rememberKey = form.elements.rememberKey.checked;
+  const rememberKey = Boolean(apiKey && form.elements.rememberKey.checked);
   S.settings = {
     fourColour: form.elements.fourColour.checked,
     fast: form.elements.fast.checked,
@@ -2000,8 +2033,7 @@ $('clear-key').addEventListener('click', () => {
   form.elements.rememberKey.checked = false;
   S.settings.apiKey = '';
   S.settings.rememberKey = false;
-  saveApiKey('', false);
-  toast('API key cleared from this browser.');
+  if (saveApiKey('', false)) toast('API key cleared from this browser.');
   if (S.view) draw(S.view);
 });
 $('dlg-elsewhere').addEventListener('cancel', (e) => e.preventDefault());

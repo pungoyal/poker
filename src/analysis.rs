@@ -69,6 +69,12 @@ pub fn decisions(record: &HandRecord) -> Result<Vec<Decision>, String> {
                 record.hand_no
             ));
         }
+        if !state.legal().is_some_and(|l| l.allows(action)) {
+            return Err(format!(
+                "hand {}: action {i}: {action:?} is not legal here",
+                record.hand_no
+            ));
+        }
         if seat == record.hero {
             let spot = analyse_with(&state, bot.as_ref(), &range, &strengths, action);
             let feedback = review(&spot, action);
@@ -323,6 +329,13 @@ mod tests {
         let mut truncated = timid_hand(1);
         truncated.actions.pop();
         assert!(decisions(&truncated).is_err());
+
+        // Illegal hero RaiseTo below street_commit must not underflow/panic.
+        let mut illegal_raise = timid_hand(0);
+        if let Some(first_hero) = illegal_raise.actions.iter_mut().find(|(s, _)| *s == 0) {
+            first_hero.1 = Action::RaiseTo(1);
+        }
+        assert!(decisions(&illegal_raise).is_err());
 
         // Tampered net chips must be rejected.
         let mut bad_net = timid_hand(1);

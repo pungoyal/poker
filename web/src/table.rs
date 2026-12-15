@@ -529,7 +529,10 @@ impl Table {
                 Ok(())
             }
             "answer" => {
-                let choice = command["choice"].as_u64().ok_or("which answer?")? as usize;
+                let choice = command["choice"]
+                    .as_u64()
+                    .and_then(|c| usize::try_from(c).ok())
+                    .ok_or("which answer?")?;
                 self.answer_question(choice);
                 Ok(())
             }
@@ -764,12 +767,19 @@ impl Table {
         if save.opponent == "mystery" {
             session.hide_opponent();
         }
+        if save.current.len() > MAX_HAND_ACTIONS {
+            return Err("the hand in progress has too many actions".into());
+        }
         for entry in &hands {
             if entry.rec.actions.len() > MAX_HAND_ACTIONS {
                 return Err("a saved hand has too many actions".into());
             }
+            if entry.dec.len() > MAX_HAND_ACTIONS {
+                return Err("a saved hand has too many decisions".into());
+            }
+            let max_loss = entry.rec.config.stack as f64 * 4.0;
             for d in &entry.dec {
-                if !d.loss.is_finite() || d.loss < 0.0 {
+                if !d.loss.is_finite() || d.loss < 0.0 || d.loss > max_loss {
                     return Err("a saved hand has an invalid loss".into());
                 }
                 if d.grade as usize >= GRADES.len() {
@@ -893,7 +903,13 @@ impl Table {
         for pick in picks.iter().take(MAX_DRILL_SPOTS) {
             let record: HandRecord = serde_json::from_str(pick["rec"].as_str().unwrap_or_default())
                 .map_err(|e| format!("a stored hand cannot be read: {e}"))?;
-            let index = pick["i"].as_u64().unwrap_or(0) as usize;
+            let index = match pick["i"].as_u64() {
+                None => 0,
+                Some(i) => match usize::try_from(i) {
+                    Ok(i) => i,
+                    Err(_) => continue,
+                },
+            };
             // A hand that no longer replays is left out, not fatal.
             if let Ok(mut found) = decisions(&record)
                 && index < found.len()
@@ -1071,7 +1087,9 @@ impl Table {
             && self.mode != Mode::Off
             && self.quiz.is_none()
             && finished >= 12
-            && self.guess_asked.is_none_or(|at| finished >= at + 15)
+            && self
+                .guess_asked
+                .is_none_or(|at| finished >= at.saturating_add(15))
     }
 
     fn ask_for_guess(&mut self) {
@@ -1113,7 +1131,7 @@ impl Table {
     /// is asked about less and less, and never twice in a hand or twice in
     /// succession if there is another to ask.
     fn ask_question(&mut self, spot: &Spot) {
-        let answered: u32 = self.skills.iter().map(|s| s.0).sum();
+        let answered: u32 = self.skills.iter().fold(0, |acc, s| acc.saturating_add(s.0));
         // Once the player knows the routine, two questions a hand at most.
         if answered >= 6 && self.asked.len() >= 2 {
             return;
@@ -1524,6 +1542,8 @@ impl Table {
     fn chat_request(&mut self, kind: &str, text: &str) -> Result<Value, String> {
         let session = self.session();
         let spot_facts = |spot: &Spot, action: Option<Action>| facts(spot, action, session);
+        let free_text =
+            (kind == "free").then(|| text.chars().take(MAX_QUESTION_CHARS).collect::<String>());
         let (ask, facts, fallback) = match kind {
             "review" => {
                 let review = self.last_review.as_ref().ok_or("nothing to review")?;
@@ -1541,8 +1561,11 @@ impl Table {
                     (None, Some(r)) => Some(spot_facts(&r.spot, Some(r.action))),
                     (None, None) => None,
                 };
-                let capped: String = text.chars().take(MAX_QUESTION_CHARS).collect();
-                (Ask::Free(capped), facts, None)
+                (
+                    Ask::Free(free_text.clone().unwrap_or_default()),
+                    facts,
+                    None,
+                )
             }
             "summary" => (
                 Ask::Summary,
@@ -1567,9 +1590,8 @@ impl Table {
                 })
             })
             .collect();
-        if kind == "free" {
-            let capped: String = text.chars().take(MAX_QUESTION_CHARS).collect();
-            self.say("you", &capped);
+        if let Some(capped) = &free_text {
+            self.say("you", capped);
         }
         let id = self.push(json!({
             "kind": "coach",
@@ -2280,14 +2302,32 @@ mod tests {
         let err = table.command(&json!({ "cmd": "restore", "save": save, "hands": entries }));
         assert!(err["error"].is_string());
 
-        // Negative loss in saved decision must be rejected.
+        // Negative and extreme (overflowing) losses in saved decisions must be rejected.
         save["guess"] = Value::Null;
-        if let Some(dec) = entries[0]["dec"].as_array_mut()
-            && !dec.is_empty()
-        {
-            dec[0]["loss"] = json!(-50.0);
-            let err = table.command(&json!({ "cmd": "restore", "save": save, "hands": entries }));
-            assert!(err["error"].is_string());
+        if entries[0]["dec"].as_array().is_some_and(|d| !d.is_empty()) {
+            for bad_loss in [-50.0, 1e308] {
+                entries[0]["dec"][0]["loss"] = json!(bad_loss);
+                let err =
+                    table.command(&json!({ "cmd": "restore", "save": save, "hands": entries }));
+                assert!(err["error"].is_string());
+            }
         }
+
+        // Extreme guess_asked must not overflow u64 in guess_due().
+        let mut mystery = new_table("mystery");
+        let (_, mut msave, mentries) = play(&mut mystery, 1);
+        msave["guess_asked"] = json!(u64::MAX);
+        let reply = send(
+            &mut mystery,
+            json!({ "cmd": "restore", "save": msave, "hands": mentries }),
+        );
+        assert!(reply["view"].is_object());
+
+        // Pushing past FEED_KEPT drains oldest entries cleanly without breaking view().
+        for _ in 0..(FEED_KEPT + 20) {
+            mystery.say("system", "tick");
+        }
+        assert_eq!(mystery.feed.len(), FEED_KEPT);
+        assert_eq!(mystery.view()["feed"].as_array().unwrap().len(), FEED_SHOWN);
     }
 }

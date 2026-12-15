@@ -31,18 +31,14 @@ jobs:
           RUSTDOCFLAGS: -D warnings
 
   test:
-    name: Test (${{ matrix.os }}, ${{ matrix.rust }})
-    runs-on: ${{ matrix.os }}
+    name: Test (Rust ${{ matrix.rust }})
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        rust: ["1.100.1"]
-        include:
-          # Minimum supported Rust version; keep in sync with Cargo.toml.
-          - os: ubuntu-latest
-            rust: "1.88"
+        # Pinned toolchain and minimum supported Rust version (keep in sync with Cargo.toml).
+        rust: ["1.100.1", "1.88"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

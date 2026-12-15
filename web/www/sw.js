@@ -2,7 +2,7 @@
 // version is picked up as soon as there is a connection; the cache answers
 // only when the network does not, or when the page itself is slow to come
 // on a connection that stalls instead of failing.
-const CACHE = 'poker-v3';
+const CACHE = 'poker-v4';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'claude.js', 'hands.js', 'worker.js',
   'pkg/poker_web.js', 'pkg/poker_web_bg.wasm', 'manifest.webmanifest', 'icon.svg'];
 // How long the page may take before a cached copy is shown instead.
@@ -25,8 +25,10 @@ self.addEventListener('fetch', (event) => {
   const network = fetch(request).then((response) => {
     if (response.ok) {
       const copy = response.clone();
+      const cacheKey = new URL(request.url);
+      cacheKey.search = '';
       // Kept alive until the copy is stored, not just until the page has it.
-      event.waitUntil(caches.open(CACHE).then((cache) => cache.put(request, copy)));
+      event.waitUntil(caches.open(CACHE).then((cache) => cache.put(cacheKey.href, copy)));
     }
     return response;
   });

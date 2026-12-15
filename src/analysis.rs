@@ -39,6 +39,9 @@ pub fn analyse_with(
     }
 }
 
+/// Upper bound on recorded actions per hand accepted for replay/analysis.
+pub const MAX_HAND_ACTIONS: usize = 512;
+
 /// Re-runs the coach over every decision the player made in `record`.
 pub fn decisions(record: &HandRecord) -> Result<Vec<Decision>, String> {
     let bot = by_name(&record.opponent, 0).ok_or_else(|| {
@@ -47,12 +50,31 @@ pub fn decisions(record: &HandRecord) -> Result<Vec<Decision>, String> {
             record.hand_no, record.opponent
         )
     })?;
+    if record.actions.len() > MAX_HAND_ACTIONS {
+        return Err(format!(
+            "hand {}: too many actions ({})",
+            record.hand_no,
+            record.actions.len()
+        ));
+    }
     record.validate()?;
     let mut state = HandState::new(record.config, record.button, record.hole, record.board);
     let mut range = Range::uniform();
     let mut strengths = Strengths::new(state.board());
     let mut found = Vec::new();
-    for &(seat, action) in &record.actions {
+    for (i, &(seat, action)) in record.actions.iter().enumerate() {
+        if state.to_act() != Some(seat) {
+            return Err(format!(
+                "hand {}: action {i}: seat {seat} acted out of turn",
+                record.hand_no
+            ));
+        }
+        if !state.legal().is_some_and(|l| l.allows(action)) {
+            return Err(format!(
+                "hand {}: action {i}: {action:?} is not legal here",
+                record.hand_no
+            ));
+        }
         if seat == record.hero {
             let spot = analyse_with(&state, bot.as_ref(), &range, &strengths, action);
             let feedback = review(&spot, action);
@@ -75,7 +97,17 @@ pub fn decisions(record: &HandRecord) -> Result<Vec<Decision>, String> {
             strengths = Strengths::new(state.board());
         }
     }
-    Ok(found)
+    match state.outcome() {
+        None => Err(format!(
+            "hand {}: recorded actions do not finish the hand",
+            record.hand_no
+        )),
+        Some(outcome) if outcome.net != record.net => Err(format!(
+            "hand {}: replay result {:?} differs from recorded {:?}",
+            record.hand_no, outcome.net, record.net
+        )),
+        Some(_) => Ok(found),
+    }
 }
 
 /// A recurring kind of mistake.
@@ -279,5 +311,35 @@ mod tests {
         let mut record = timid_hand(1);
         record.opponent = "mystery".into();
         assert!(decisions(&record).is_err());
+    }
+
+    #[test]
+    fn malformed_records_return_err_instead_of_panicking() {
+        // Extra action appended after the hand is already over must not panic.
+        let mut trailing = timid_hand(1);
+        trailing.actions.push((0, Action::Check));
+        assert!(decisions(&trailing).is_err());
+
+        // Wrong seat acting out of turn must be rejected.
+        let mut wrong_seat = timid_hand(1);
+        wrong_seat.actions[0].0 = 1 - wrong_seat.actions[0].0;
+        assert!(decisions(&wrong_seat).is_err());
+
+        // Incomplete hand must be rejected.
+        let mut truncated = timid_hand(1);
+        truncated.actions.pop();
+        assert!(decisions(&truncated).is_err());
+
+        // Illegal hero RaiseTo below street_commit must not underflow/panic.
+        let mut illegal_raise = timid_hand(0);
+        if let Some(first_hero) = illegal_raise.actions.iter_mut().find(|(s, _)| *s == 0) {
+            first_hero.1 = Action::RaiseTo(1);
+        }
+        assert!(decisions(&illegal_raise).is_err());
+
+        // Tampered net chips must be rejected.
+        let mut bad_net = timid_hand(1);
+        bad_net.net = [bad_net.net[0] + 1, bad_net.net[1] - 1];
+        assert!(decisions(&bad_net).is_err());
     }
 }

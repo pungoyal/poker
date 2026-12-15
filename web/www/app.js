@@ -526,33 +526,34 @@ function drawStage(view) {
   }
 
   put('mod-stage', `
-    <div class="stage-row">
+    <div class="stage-row stage-villain">
       <div class="seat-pill ${turn === 'bot' ? 'is-turn' : ''}">
         <span class="seat-avatar" aria-hidden="true">${view.opponent.hidden ? '?' : esc([...oppName][0] ?? '?')}</span>
         <b>${esc(oppName)}</b>
         ${posBadge(t.bot.button)}
         <span class="seat-stack">${t.bot.stack === 0 && !o ? 'ALL-IN' : chips(t.bot.stack)}</span>
+        ${botAction ? `<span class="seat-sep" aria-hidden="true">·</span>${botAction}` : ''}
       </div>
-      <div class="cards-row compact">${botCards}${botAction}</div>
+      <div class="cards-row compact">${botCards}</div>
     </div>
 
     <div class="stage-center">
-      <div class="cards-row" aria-label="Board cards">${board}</div>
+      <div class="cards-row board-cards" aria-label="Board cards">${board}</div>
       ${potBlock}
     </div>
 
-    <div class="stage-row">
+    <div class="stage-row stage-hero">
       <div class="hero-block">
-        <div class="cards-row compact">${heroCards}</div>
+        <div class="cards-row hero-cards">${heroCards}</div>
         <div class="hero-meta">
           <div class="hero-meta-top">
             <span>You</span>${posBadge(t.hero.button)}
             <span class="seat-stack">${t.hero.stack === 0 && !o ? 'ALL-IN' : chips(t.hero.stack)}</span>
           </div>
           <div class="hero-made">${esc(t.hero.rank ?? t.hero.hand)}</div>
+          ${rightAction ? `<div class="hero-cta">${rightAction}</div>` : ''}
         </div>
       </div>
-      ${rightAction}
     </div>`);
 
   S.drawn.hand = key;

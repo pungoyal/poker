@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0D0F0E">
   <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://api.anthropic.com; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
   <meta name="description" content="A heads-up No-Limit Hold'em exploitative trainer: Bayesian range inference, in-place EV spectrum, 2D archetype compass, and Socratic coaching.">
   <title>poker · exploitative trainer</title>
   <link rel="manifest" href="manifest.webmanifest">
@@ -15,7 +17,6 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.js"></script>
-  <script defer src="https://stats.vaari.dev/pulse.js" data-website-id="20504949-cff9-4829-9d43-e328c81eb525" data-domains="poker.vaari.dev"></script>
 </head>
 <body>
 <div class="app" id="app" data-view="table" data-lens="decide" data-phase="loading">
@@ -202,13 +203,17 @@
     </fieldset>
     <fieldset>
       <legend>Claude as your coach (BYOK)</legend>
-      <p class="dialog-note">With your Anthropic API key, Claude explains mistakes and answers follow-up questions grounded strictly in the engine's exact numbers. Your key stays in this browser and is sent only to api.anthropic.com.</p>
+      <p class="dialog-note">With your Anthropic API key, Claude explains mistakes and answers follow-up questions grounded strictly in the engine's exact numbers. Kept in this tab's session storage by default and sent only to api.anthropic.com.</p>
       <label class="field">API key
         <input type="password" name="apiKey" placeholder="sk-ant-…" autocomplete="off" spellcheck="false">
       </label>
+      <label class="check"><input type="checkbox" name="rememberKey"><span>Remember key in this browser <small>saved in local storage across restarts; leave off on a shared device</small></span></label>
       <label class="field">Model
         <input type="text" name="model" placeholder="claude-opus-5-5" autocomplete="off" spellcheck="false">
       </label>
+      <div class="field-row">
+        <button type="button" class="btn btn-sm" id="clear-key">Clear API key</button>
+      </div>
     </fieldset>
     <fieldset>
       <legend>Local hand archive</legend>
@@ -221,6 +226,7 @@
       </div>
     </fieldset>
     <div class="dialog-actions">
+      <button type="button" class="btn" data-close>Cancel</button>
       <button type="submit" value="save" class="btn btn-primary" autofocus>Done</button>
     </div>
   </form>

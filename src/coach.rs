@@ -664,7 +664,7 @@ impl Spot {
         } else {
             GRADE_FLOOR_BB
         };
-        chips / self.pot.max(floor * self.big_blind).max(1) as f64
+        chips / self.pot.max(floor.saturating_mul(self.big_blind)).max(1) as f64
     }
 }
 
@@ -1054,7 +1054,7 @@ pub fn brief(spot: &Spot, action: Option<Action>) -> serde_json::Value {
     if let Some(c) = spot.check_response {
         facts["if_hero_checks"] = json!({
             "opponent_bets_pct": pct(c.bet),
-            "opponent_bet_pct_of_pot": pct((c.bet_to - spot.street_commit) as f64 / spot.pot.max(1) as f64),
+            "opponent_bet_pct_of_pot": pct(c.bet_to.saturating_sub(spot.street_commit) as f64 / spot.pot.max(1) as f64),
             "hero_equity_vs_those_bets_pct": pct(c.equity_vs_bets),
             "hero_equity_when_it_checks_behind_pct": pct(c.equity_vs_checks),
             "hero_best_reply_to_the_bet": if spot.call_after_check(&c) > 0.0 { "call" } else { "fold" },
@@ -2164,5 +2164,13 @@ mod tests {
         // A limped flop is graded as if 5bb; a bigger pot against itself.
         close(spot(200, 0, 0.5).graded_share(50.0), 0.1, 1e-9);
         close(spot(2_000, 0, 0.5).graded_share(100.0), 0.05, 1e-9);
+
+        // Large valid big_blind values must not overflow u32.
+        let huge = Spot {
+            big_blind: crate::game::Config::MAX_STACK,
+            street: Street::Preflop,
+            ..spot(crate::game::Config::MAX_STACK, 0, 0.5)
+        };
+        assert!(huge.graded_share(100.0).is_finite());
     }
 }

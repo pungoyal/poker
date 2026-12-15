@@ -28,7 +28,11 @@ function compassPoint(plays, agg, raises) {
   const x = Math.min(0.94, Math.max(0.08, a * 0.65 + r * 0.35));
   return { x, y };
 }
-const STORE = { save: 'poker.save', history: 'poker.history', settings: 'poker.settings', friends: 'poker.friends' };
+const STORE = { save: 'poker.save', history: 'poker.history', settings: 'poker.settings', apiKey: 'poker.apiKey', friends: 'poker.friends' };
+const CARD_RE = /^[2-9TJQKA][cdhs]$/;
+const MAX_IMPORT_BYTES = 10 * 1024 * 1024;
+const MAX_REC_BYTES = 65_536;
+const MAX_DEC_PER_HAND = 256;
 const DEFAULT_FRIENDS = [
   { id: 'friday-dave', name: 'Friday Dave', note: 'Limps wide, calls down marginal pairs', hands: 42, vpip: 0.76, pfr: 0.16, fold: 0.24, aggression: 0.24, bet_size: 0.50 },
   { id: 'sarah-btn', name: 'Sarah (BTN)', note: 'High 3-bet & polarized river pressure', hands: 28, vpip: 0.72, pfr: 0.64, fold: 0.34, aggression: 0.70, bet_size: 0.80 },
@@ -40,6 +44,40 @@ const STREETS = ['Preflop', 'Flop', 'Turn', 'River'];
 
 // ---- state ----------------------------------------------------------------
 
+function loadSettings() {
+  const saved = load(STORE.settings, {});
+  const { apiKey: legacyKey, ...rest } = saved && typeof saved === 'object' ? saved : {};
+  let apiKey = '';
+  let rememberKey = false;
+  try {
+    const sess = sessionStorage.getItem(STORE.apiKey);
+    const pers = localStorage.getItem(STORE.apiKey);
+    if (sess) {
+      apiKey = sess;
+    } else if (pers) {
+      apiKey = pers;
+      rememberKey = true;
+    } else if (typeof legacyKey === 'string' && legacyKey) {
+      apiKey = legacyKey;
+      rememberKey = true;
+      localStorage.setItem(STORE.apiKey, legacyKey);
+      store(STORE.settings, { fourColour: true, fast: false, model: '', ...rest });
+    }
+  } catch { /* storage blocked */ }
+  return { fourColour: true, fast: false, model: '', ...rest, apiKey, rememberKey };
+}
+
+function saveApiKey(key, remember) {
+  try {
+    sessionStorage.removeItem(STORE.apiKey);
+    localStorage.removeItem(STORE.apiKey);
+    if (!key) return;
+    (remember ? localStorage : sessionStorage).setItem(STORE.apiKey, key);
+  } catch {
+    toast('This browser is not letting the page save your API key.');
+  }
+}
+
 const S = {
   view: null,
   info: null,
@@ -47,7 +85,7 @@ const S = {
   lens: 'decide',      // mobile lens: 'decide' | 'range' | 'read'
   spectrumTab: 'auto', // 'auto' | 'autopsy' | 'log'
   rangeTab: 'auto',    // 'auto' | 'likelihood' | 'response'
-  settings: { fourColour: true, fast: false, apiKey: '', model: '', ...load(STORE.settings, {}) },
+  settings: loadSettings(),
   friends: load(STORE.friends, DEFAULT_FRIENDS),
   history: [],
   elsewhere: false,
@@ -97,13 +135,16 @@ const signCls = (x) => (x > 0 ? 'pos' : x < 0 ? 'neg' : 'zero');
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
 
 function cardHTML(code, cls = '', i = 0) {
+  if (typeof code !== 'string' || !CARD_RE.test(code)) return '';
   const rank = code[0] === 'T' ? '10' : code[0];
   const suit = code[1];
   return `<span class="card s-${suit} ${cls}" style="--i:${i}" role="img" aria-label="${rank}${SUITS[suit]}">` +
     `<b>${rank}</b><i>${SUITS[suit]}</i></span>`;
 }
-const miniCards = (codes) => codes.map((c) =>
-  `<span class="mini s-${c[1]}">${c[0] === 'T' ? '10' : c[0]}${SUITS[c[1]]}</span>`).join('');
+const miniCards = (codes) => (Array.isArray(codes) ? codes : [])
+  .filter((c) => typeof c === 'string' && CARD_RE.test(c))
+  .map((c) => `<span class="mini s-${c[1]}">${c[0] === 'T' ? '10' : c[0]}${SUITS[c[1]]}</span>`)
+  .join('');
 
 function put(id, html) {
   if (S.drawn.sections[id] === html) return false;
@@ -475,7 +516,7 @@ function drawStage(view) {
   put('mod-stage', `
     <div class="stage-row">
       <div class="seat-pill ${turn === 'bot' ? 'is-turn' : ''}">
-        <span class="seat-avatar" aria-hidden="true">${view.opponent.hidden ? '?' : oppName[0]}</span>
+        <span class="seat-avatar" aria-hidden="true">${view.opponent.hidden ? '?' : esc(oppName[0] ?? '?')}</span>
         <b>${esc(oppName)}</b>
         ${posBadge(t.bot.button)}
         <span class="seat-stack">${t.bot.stack === 0 && !o ? 'ALL-IN' : chips(t.bot.stack)}</span>
@@ -1069,12 +1110,16 @@ function lifetime(filterKey = null) {
         let parsed = null;
         try { parsed = JSON.parse(entry.rec); } catch { /* ignore */ }
         if (parsed?.opponent === 'custom') return;
+        const heroCards = parsed?.hole?.[parsed.hero ?? 0];
+        const boardCards = Array.isArray(parsed?.board)
+          ? parsed.board.slice(0, d.street === 'Preflop' ? 0 : d.street === 'Flop' ? 3 : d.street === 'Turn' ? 4 : 5)
+          : [];
         spots.push({
           rec: entry.rec, i, loss: d.loss / bigBlind, street: d.street,
           grade: gKey, key,
-          hero: parsed?.hole?.[parsed.hero ?? 0] ?? [],
-          board: parsed?.board?.slice(0, d.street === 'Preflop' ? 0 : d.street === 'Flop' ? 3 : d.street === 'Turn' ? 4 : 5) ?? [],
-          opponent: parsed?.opponent ?? 'bot',
+          hero: Array.isArray(heroCards) ? heroCards : [],
+          board: boardCards,
+          opponent: typeof parsed?.opponent === 'string' ? parsed.opponent : 'bot',
         });
       }
     });
@@ -1354,7 +1399,7 @@ function drawOpponents(view) {
         ${rep.guess ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <span class="badge">Your Read: ${esc(cap(rep.guess))}</span>
           <span class="dim">→</span>
-          <span class="badge ${rep.right ? 'badge-sage' : 'badge-brass'}">${rep.right ? '✓ Exact Match' : `Actual: ${cap(rep.name)}`}</span>
+          <span class="badge ${rep.right ? 'badge-sage' : 'badge-brass'}">${rep.right ? '✓ Exact Match' : `Actual: ${esc(cap(rep.name))}`}</span>
         </div>` : ''}
         <div class="note-box" style="font-style:normal">
           <div class="eyebrow brass" style="margin-bottom:4px">How to beat ${esc(rep.name)}</div>
@@ -1380,10 +1425,10 @@ function drawOpponents(view) {
     banner = `<section class="reveal-hero">
       <div class="reveal-left">
         <span class="eyebrow brass">${o.hidden ? 'Active Investigation' : 'Active Sparring Partner'} · Hand ${view.hand_no}</span>
-        <h2>${o.hidden ? 'Mystery Opponent Still Hidden' : `Sparring vs. ${cap(o.label)}`}</h2>
+        <h2>${o.hidden ? 'Mystery Opponent Still Hidden' : `Sparring vs. ${esc(cap(o.label))}`}</h2>
         <p class="dim" style="margin:0">${o.hidden
-          ? (o.seen?.read ? `Observed lines currently look ${o.seen.read}. Lock your read on the compass, then end the session whenever you are ready for the reveal.` : `Play at least 12 hands (${o.seen?.hands ?? 0} so far) to build a reliable statistical sample.`)
-          : `${o.blurb ?? ''} ${o.counter ?? ''}`}</p>
+          ? (o.seen?.read ? `Observed lines currently look ${esc(o.seen.read)}. Lock your read on the compass, then end the session whenever you are ready for the reveal.` : `Play at least 12 hands (${o.seen?.hands ?? 0} so far) to build a reliable statistical sample.`)
+          : `${esc(o.blurb ?? '')} ${esc(o.counter ?? '')}`}</p>
         <div class="page-actions">
           <button type="button" class="btn btn-primary" data-nav="table">Return to Table →</button>
           ${view.kind === 'play' && view.phase !== 'over' ? '<button type="button" class="btn" data-do="end">End Session &amp; Reveal</button>' : ''}
@@ -1504,8 +1549,7 @@ function openNew() {
 }
 
 function randomSeed() {
-  const [a, b] = crypto.getRandomValues(new Uint32Array(2));
-  return ((BigInt(a) << 21n) ^ BigInt(b)).toString();
+  return crypto.getRandomValues(new BigUint64Array(1))[0].toString();
 }
 
 async function newSession({ opponent = 'mystery', custom = null, mode = (S.view?.kind === 'play' ? S.view.mode : 'teach'), stack = 100, seed = '' } = {}) {
@@ -1666,6 +1710,7 @@ function openSettings() {
   form.elements.fourColour.checked = S.settings.fourColour;
   form.elements.fast.checked = S.settings.fast;
   form.elements.apiKey.value = S.settings.apiKey;
+  form.elements.rememberKey.checked = S.settings.rememberKey;
   form.elements.model.value = S.settings.model;
   $('data-note').textContent = `${plural(S.history.length, 'finished hand')} archived locally in IndexedDB.`;
   $('dlg-settings').showModal();
@@ -1681,22 +1726,48 @@ function exportHands() {
 }
 
 async function importHands(file) {
+  if (!S.info) return;
+  if (file.size > MAX_IMPORT_BYTES) {
+    toast('That file is too large to import (max 10 MB).');
+    return;
+  }
   S.history = await hands.all();
   const seen = new Set(S.history.map((e) => `${e.sid}:${e.no}`));
-  const added = [];
+  const candidates = [];
   for (const line of (await file.text()).split('\n')) {
     if (!line.trim()) continue;
+    if (candidates.length >= HISTORY_KEPT) break;
     try {
       const entry = JSON.parse(line);
-      const ok = typeof entry?.rec === 'string' && typeof entry.sid === 'string' &&
-        Number.isInteger(entry.no) && Number.isInteger(entry.mine) && Array.isArray(entry.dec) &&
-        entry.dec.every((d) => STREETS.includes(d?.street) && Number.isFinite(d.loss) &&
-          Number.isInteger(d.grade) && (d.leak == null || S.info.leaks[d.leak]));
+      const ok = entry && typeof entry === 'object' &&
+        typeof entry.rec === 'string' && entry.rec.length <= MAX_REC_BYTES &&
+        typeof entry.sid === 'string' && entry.sid.length > 0 && entry.sid.length <= 128 &&
+        Number.isInteger(entry.no) && entry.no >= 0 &&
+        Number.isInteger(entry.mine) && entry.mine >= 0 &&
+        Array.isArray(entry.dec) && entry.dec.length <= MAX_DEC_PER_HAND &&
+        entry.dec.every((d) => d && typeof d === 'object' &&
+          STREETS.includes(d.street) &&
+          Number.isFinite(d.loss) && d.loss >= 0 &&
+          Number.isInteger(d.grade) && d.grade >= 0 && d.grade < S.info.grades.length &&
+          (d.leak == null || (Number.isInteger(d.leak) && d.leak >= 0 && d.leak < S.info.leaks.length)));
       if (ok && !seen.has(`${entry.sid}:${entry.no}`)) {
         seen.add(`${entry.sid}:${entry.no}`);
-        added.push(entry);
+        candidates.push({
+          sid: entry.sid,
+          no: entry.no,
+          mine: entry.mine,
+          rec: entry.rec,
+          dec: entry.dec.map((d) => ({ street: d.street, grade: d.grade, loss: d.loss, leak: d.leak ?? null })),
+        });
       }
     } catch { /* skip malformed lines */ }
+  }
+  let added = [];
+  if (candidates.length) {
+    const reply = await send({ cmd: 'verify', records: candidates.map((e) => e.rec) });
+    if (Array.isArray(reply.valid)) {
+      added = candidates.filter((_, i) => reply.valid[i] === true);
+    }
   }
   if (added.length) {
     try {
@@ -1705,7 +1776,9 @@ async function importHands(file) {
     } catch { toast('Could not write imported hands.'); }
     S.history = await hands.all();
   }
-  toast(added.length ? `${plural(added.length, 'hand')} imported.` : 'No new hands in that file.');
+  const rejected = candidates.length - added.length;
+  const note = rejected ? ` (${plural(rejected, 'invalid hand')} skipped)` : '';
+  toast(added.length ? `${plural(added.length, 'hand')} imported${note}.` : `No valid new hands in that file${note}.`);
   if (S.view) renderAuxPages(S.view);
 }
 
@@ -1899,15 +1972,36 @@ $('dlg-report').addEventListener('close', (event) => {
   else if (v === 'back') resume();
   else if (v === 'opponents') setPage('opponents');
 });
-$('dlg-settings').addEventListener('close', () => {
+$('dlg-settings').addEventListener('close', (event) => {
+  const val = event.target.returnValue;
+  event.target.returnValue = '';
+  if (val !== 'save') return;
   const form = $('settings-form');
+  const apiKey = form.elements.apiKey.value.trim();
+  const rememberKey = form.elements.rememberKey.checked;
   S.settings = {
     fourColour: form.elements.fourColour.checked,
     fast: form.elements.fast.checked,
-    apiKey: form.elements.apiKey.value.trim(),
+    apiKey,
+    rememberKey,
     model: form.elements.model.value.trim(),
   };
-  store(STORE.settings, S.settings);
+  store(STORE.settings, {
+    fourColour: S.settings.fourColour,
+    fast: S.settings.fast,
+    model: S.settings.model,
+  });
+  saveApiKey(apiKey, rememberKey);
+  if (S.view) draw(S.view);
+});
+$('clear-key').addEventListener('click', () => {
+  const form = $('settings-form');
+  form.elements.apiKey.value = '';
+  form.elements.rememberKey.checked = false;
+  S.settings.apiKey = '';
+  S.settings.rememberKey = false;
+  saveApiKey('', false);
+  toast('API key cleared from this browser.');
   if (S.view) draw(S.view);
 });
 $('dlg-elsewhere').addEventListener('cancel', (e) => e.preventDefault());

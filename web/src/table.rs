@@ -2,10 +2,10 @@
 //! reviews, and the view the page draws. Pure state, like the library: the
 //! page does the timing, the storage and the network.
 
-use poker::analysis::{Decision, Leak, analyse_with, decisions};
+use poker::analysis::{Decision, Leak, MAX_HAND_ACTIONS, analyse_with, decisions};
 use poker::bot::{Bot, CustomTendencies, STYLES, Style, StyleBot, by_name};
 use poker::cards::{Card, Rng};
-use poker::chat::{Ask, Chat, Role, SYSTEM, facts, session_facts};
+use poker::chat::{Ask, Chat, MAX_QUESTION_CHARS, Role, SYSTEM, facts, session_facts};
 use poker::coach::{
     Grade, Question, Skill, Spot, describe_hand, drills, fmt_bb, fmt_bb_signed, fmt_pot, fmt_share,
     headline, pot_odds, review, standard_sizes, why,
@@ -21,8 +21,14 @@ use serde_json::{Map, Value, json};
 const BOT: usize = 1 - HERO;
 /// The newest coach items sent to the page; older ones have scrolled away.
 const FEED_SHOWN: usize = 120;
+/// Maximum coach items retained in memory.
+const FEED_KEPT: usize = FEED_SHOWN * 2;
 /// Earlier hands listed in the session panel.
 const PAST_SHOWN: usize = 40;
+/// Maximum drill spots accepted in one command.
+const MAX_DRILL_SPOTS: usize = 50;
+/// Maximum hand records verified in one batch command.
+const MAX_VERIFY_BATCH: usize = 3_000;
 
 /// How the coach helps.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -564,6 +570,26 @@ impl Table {
                 Ok(())
             }
             "drill" => self.start_drill(command),
+            "verify" => {
+                let records = command["records"]
+                    .as_array()
+                    .ok_or("no records to verify")?;
+                if records.len() > MAX_VERIFY_BATCH {
+                    return Err("too many records to verify at once".into());
+                }
+                let valid: Vec<bool> = records
+                    .iter()
+                    .map(|v| {
+                        v.as_str()
+                            .and_then(|s| serde_json::from_str::<HandRecord>(s).ok())
+                            .is_some_and(|r| {
+                                r.actions.len() <= MAX_HAND_ACTIONS && r.replay().is_ok()
+                            })
+                    })
+                    .collect();
+                extra.insert("valid".into(), json!(valid));
+                Ok(())
+            }
             "chat" => {
                 // A review asked for while an earlier reply was still coming
                 // in may be about a decision the table has moved past.
@@ -697,12 +723,15 @@ impl Table {
         started
     }
 
-    fn begin_afresh(&mut self, save: Save, hands: Vec<Entry>) -> Result<(), String> {
+    fn begin_afresh(&mut self, mut save: Save, hands: Vec<Entry>) -> Result<(), String> {
         if save.v != 1 {
             return Err("the saved session is from another version".into());
         }
         if hands.len() as u64 != save.hands_done {
             return Err("the saved session is missing hands".into());
+        }
+        if save.guess.is_some_and(|g| g >= STYLES.len()) {
+            return Err("bad opponent guess".into());
         }
         let seed: u64 = save.seed.parse().map_err(|_| "bad seed")?;
         let default = Config::default();
@@ -716,8 +745,13 @@ impl Table {
         let bot_style = if save.bot == "custom" {
             let profile = save
                 .custom
-                .as_ref()
+                .as_mut()
                 .ok_or("a custom session needs its profile")?;
+            let trimmed = profile.name.trim();
+            if trimmed.is_empty() {
+                return Err("a custom opponent needs a name".into());
+            }
+            profile.name = trimmed.chars().take(32).collect();
             Style::from_tendencies(profile.tendencies)
         } else {
             STYLES
@@ -731,6 +765,17 @@ impl Table {
             session.hide_opponent();
         }
         for entry in &hands {
+            if entry.rec.actions.len() > MAX_HAND_ACTIONS {
+                return Err("a saved hand has too many actions".into());
+            }
+            for d in &entry.dec {
+                if !d.loss.is_finite() || d.loss < 0.0 {
+                    return Err("a saved hand has an invalid loss".into());
+                }
+                if d.grade as usize >= GRADES.len() {
+                    return Err("a saved hand has an invalid grade".into());
+                }
+            }
             let mut mine = entry
                 .rec
                 .actions
@@ -755,7 +800,7 @@ impl Table {
                 session.credit(
                     d.street,
                     d.leak.and_then(|i| LEAKS.get(i as usize).copied()),
-                    GRADES.get(d.grade as usize).copied().unwrap_or(Grade::Note),
+                    GRADES[d.grade as usize],
                     d.loss,
                 );
             }
@@ -845,7 +890,7 @@ impl Table {
     fn start_drill(&mut self, command: &Value) -> Result<(), String> {
         let picks = command["spots"].as_array().ok_or("no spots to drill")?;
         let mut spots = Vec::new();
-        for pick in picks {
+        for pick in picks.iter().take(MAX_DRILL_SPOTS) {
             let record: HandRecord = serde_json::from_str(pick["rec"].as_str().unwrap_or_default())
                 .map_err(|e| format!("a stored hand cannot be read: {e}"))?;
             let index = pick["i"].as_u64().unwrap_or(0) as usize;
@@ -1120,7 +1165,7 @@ impl Table {
             4 => 30,
             _ => 20,
         };
-        if spot.pot >= 12 * spot.big_blind {
+        if spot.pot >= spot.big_blind.saturating_mul(12) {
             chance += 20;
         }
         if answered >= 3 && rng.below(100) >= chance {
@@ -1429,6 +1474,10 @@ impl Table {
         self.next_id += 1;
         item["id"] = json!(self.next_id);
         self.feed.push(item);
+        if self.feed.len() > FEED_KEPT {
+            let drop_count = self.feed.len() - FEED_KEPT;
+            self.feed.drain(..drop_count);
+        }
         self.next_id
     }
 
@@ -1492,7 +1541,8 @@ impl Table {
                     (None, Some(r)) => Some(spot_facts(&r.spot, Some(r.action))),
                     (None, None) => None,
                 };
-                (Ask::Free(text.to_string()), facts, None)
+                let capped: String = text.chars().take(MAX_QUESTION_CHARS).collect();
+                (Ask::Free(capped), facts, None)
             }
             "summary" => (
                 Ask::Summary,
@@ -1518,7 +1568,8 @@ impl Table {
             })
             .collect();
         if kind == "free" {
-            self.say("you", text);
+            let capped: String = text.chars().take(MAX_QUESTION_CHARS).collect();
+            self.say("you", &capped);
         }
         let id = self.push(json!({
             "kind": "coach",
@@ -2208,5 +2259,35 @@ mod tests {
         );
         assert_eq!(r2["view"]["opponent"]["label"], "Friday Dave");
         assert_eq!(r2["view"]["session"]["hands"], 2);
+    }
+
+    #[test]
+    fn verify_and_restore_reject_malformed_inputs() {
+        let mut table = new_table("solid");
+        let (_, mut save, mut entries) = play(&mut table, 2);
+
+        // verify accepts real hands and rejects tampered or malformed JSON.
+        let valid_rec = entries[0]["rec"].as_str().unwrap();
+        let forged = json!({ "hole": [[["<img src=x onerror=alert(1)>", "s"]]] }).to_string();
+        let reply = send(
+            &mut table,
+            json!({ "cmd": "verify", "records": [valid_rec, forged, "not json"] }),
+        );
+        assert_eq!(reply["valid"], json!([true, false, false]));
+
+        // Out-of-bounds guess in save must return an error, not panic in view().
+        save["guess"] = json!(99);
+        let err = table.command(&json!({ "cmd": "restore", "save": save, "hands": entries }));
+        assert!(err["error"].is_string());
+
+        // Negative loss in saved decision must be rejected.
+        save["guess"] = Value::Null;
+        if let Some(dec) = entries[0]["dec"].as_array_mut()
+            && !dec.is_empty()
+        {
+            dec[0]["loss"] = json!(-50.0);
+            let err = table.command(&json!({ "cmd": "restore", "save": save, "hands": entries }));
+            assert!(err["error"].is_string());
+        }
     }
 }

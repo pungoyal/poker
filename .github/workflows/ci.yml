@@ -108,5 +108,7 @@ jobs:
           docker run --rm -d --name poker -p 8080:8080 poker:ci
           for _ in $(seq 20); do curl -fsS -o /dev/null http://localhost:8080/ && break; sleep 1; done
           curl -fsS http://localhost:8080/ | grep -q '<title>poker'
+          curl -fsSI http://localhost:8080/ | grep -qi 'content-security-policy:'
+          curl -fsSI http://localhost:8080/ | grep -qi 'x-content-type-options: nosniff'
           curl -fsSI http://localhost:8080/pkg/poker_web_bg.wasm | grep -qi 'content-type: application/wasm'
           docker stop poker

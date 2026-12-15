@@ -144,10 +144,11 @@ With an Anthropic API key (Settings), the coach is also Claude
 decision (the hand so far, equity, pot odds, the bot's likely hands, the value
 of every option and your recurring leaks) and is told to use only those
 numbers, lead with the verdict, and cut anything that does not help the
-decision. Replies stream into the coach panel. The key is kept in your
-browser's storage and sent only to `api.anthropic.com`; each request sends the
-current hand's conversation and is billed to your key. Nothing else leaves
-your device.
+decision. Replies stream into the coach panel. The key is kept in your tab's
+session storage by default (with an opt-in checkbox to remember it in local
+storage) and sent only to `api.anthropic.com`; each request sends the current
+hand's conversation and is billed to your key. Hand data never leaves your
+device unless you enable Claude.
 
 The coach measures in pots, not big blinds. After the flop sizes are shares
 of the pot; before it, multiples of the bet faced (2.5x, 3x). Each option is

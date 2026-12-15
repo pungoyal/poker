@@ -35,7 +35,7 @@ export async function askClaude({ key, model, system, messages }, onText) {
       },
       body: JSON.stringify({
         model: model || DEFAULT_MODEL,
-        max_tokens: 4000,
+        max_tokens: 1024,
         stream: true,
         // Caches the conversation so far, so a follow-up in the same hand
         // re-reads it at a fraction of the price. (The system prompt alone is

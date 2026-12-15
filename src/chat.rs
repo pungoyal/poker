@@ -60,6 +60,11 @@ pub enum Ask {
     Summary,
 }
 
+/// Maximum characters accepted in a free-form player question.
+pub const MAX_QUESTION_CHARS: usize = 1_000;
+/// Maximum messages retained in one hand's LLM conversation (10 exchanges).
+const MAX_CHAT_MESSAGES: usize = 20;
+
 impl Ask {
     fn task(&self) -> String {
         match self {
@@ -68,9 +73,12 @@ impl Ask {
                 decided it. If the grade is Good, confirm in one sentence and add only an insight the \
                 player would not already know. At most three sentences."
                 .to_string(),
-            Ask::Free(question) => format!(
-                "The player asks: \"{question}\"\nAnswer directly, with numbers from FACTS where they apply."
-            ),
+            Ask::Free(question) => {
+                let trimmed: String = question.chars().take(MAX_QUESTION_CHARS).collect();
+                format!(
+                    "The player asks: \"{trimmed}\"\nAnswer directly, with numbers from FACTS where they apply."
+                )
+            }
             Ask::Summary => "The session is over. FACTS hold the player's results and their costliest \
                 leaks. Three sentences at most: the leak to fix first, how to fix it in this player's \
                 spots, and the drill (in the menu) to practise it. Mention a strength only if FACTS show one."
@@ -199,6 +207,13 @@ impl Chat {
     ) -> Vec<Message> {
         // Keep the roles alternating even if an earlier reply was lost.
         self.drop_pending();
+        if self.messages.len() >= MAX_CHAT_MESSAGES {
+            let excess = self.messages.len() - MAX_CHAT_MESSAGES + 2;
+            let drop_count = excess.min(self.messages.len()) & !1;
+            self.messages.drain(..drop_count);
+            self.facts_sent = None;
+            self.history_sent.clear();
+        }
         let mut text = String::new();
         let facts = facts.map(|f| f.to_string());
         if let Some(facts) = facts.filter(|f| self.facts_sent.as_ref() != Some(f)) {
@@ -288,5 +303,20 @@ mod tests {
         assert!(third[6].text.contains("FACTS") && third[6].text.contains("Bot raises"));
         assert_eq!(third.len(), 7);
         assert_eq!(third[6].role, Role::User);
+    }
+
+    #[test]
+    fn chat_caps_question_length_and_history_depth() {
+        let mut chat = Chat::default();
+        let long = "a".repeat(MAX_QUESTION_CHARS + 500);
+        let req = chat.request(&Ask::Free(long), None, &[]);
+        assert!(req[0].text.len() < MAX_QUESTION_CHARS + 120);
+        chat.reply("ok");
+
+        for _ in 0..25 {
+            let msgs = chat.request(&Ask::Free("q".into()), None, &[]);
+            assert!(msgs.len() <= MAX_CHAT_MESSAGES + 1);
+            chat.reply("a");
+        }
     }
 }

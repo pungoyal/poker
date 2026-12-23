@@ -24,7 +24,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust
-        run: rustup toolchain install 1.100.0 --profile minimal --target wasm32-unknown-unknown && rustup default 1.100.0
+        run: rustup toolchain install 1.100.1 --profile minimal --target wasm32-unknown-unknown && rustup default 1.100.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install wasm-bindgen
         # The version must match web/Cargo.toml. A cached binary of another
@@ -35,6 +35,36 @@ jobs:
             cargo install wasm-bindgen-cli --version "$version" --locked --force
           fi
       - run: ./web/build.sh
+      - name: Enable SRI-pinned Umami analytics for poker.vaari.dev
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("web/www/index.html")
+          html = path.read_text(encoding="utf-8")
+
+          old_script_src = "script-src 'self' 'wasm-unsafe-eval';"
+          new_script_src = "script-src 'self' 'wasm-unsafe-eval' https://stats.vaari.dev;"
+          assert old_script_src in html, "missing script-src directive"
+          html = html.replace(old_script_src, new_script_src, 1)
+
+          old_connect_src = "connect-src 'self' https://generativelanguage.googleapis.com https://api.anthropic.com https://api.openai.com https://openrouter.ai;"
+          new_connect_src = "connect-src 'self' https://generativelanguage.googleapis.com https://api.anthropic.com https://api.openai.com https://openrouter.ai https://stats.vaari.dev;"
+          assert old_connect_src in html, "missing connect-src directive"
+          html = html.replace(old_connect_src, new_connect_src, 1)
+
+          script_tag = (
+              '  <script defer src="https://stats.vaari.dev/pulse.js" '
+              'integrity="sha384-zrJMCrXzkc12rw6i9gx3iOLeAkr4QKZaD9y7XvR+1Bx7c02r6HpW5qYLPpD3LmFC" '
+              'crossorigin="anonymous" '
+              'data-website-id="20504949-cff9-4829-9d43-e328c81eb525" '
+              'data-domains="poker.vaari.dev"></script>\n'
+          )
+          assert "</head>" in html, "missing </head>"
+          html = html.replace("</head>", script_tag + "</head>", 1)
+
+          path.write_text(html, encoding="utf-8")
+          PY
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:

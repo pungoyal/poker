@@ -107,7 +107,9 @@ pub fn parse_cards(s: &str) -> Result<Vec<Card>, String> {
     s.split_whitespace().map(str::parse).collect()
 }
 
-/// SplitMix64: tiny, fast, and good enough for shuffling and dumb bots.
+/// SplitMix64: tiny, deterministic 64-bit PRNG for single-player training deals.
+/// Not cryptographically secure and cannot represent all 52! deck permutations;
+/// do not use for multiplayer or adversarial dealing.
 #[derive(Clone, Debug)]
 pub struct Rng(u64);
 

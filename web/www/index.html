@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0B0D0C">
   <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://generativelanguage.googleapis.com https://api.anthropic.com https://api.openai.com https://openrouter.ai; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
   <meta name="description" content="A heads-up No-Limit Hold'em exploitative trainer: Bayesian range inference, in-place EV spectrum, 2D archetype compass, and Socratic coaching.">
   <title>poker · exploitative trainer</title>
   <link rel="manifest" href="manifest.webmanifest">
@@ -15,7 +17,6 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;1,6..72,400&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css">
   <script type="module" src="app.js"></script>
-  <script defer src="https://stats.vaari.dev/pulse.js" data-website-id="20504949-cff9-4829-9d43-e328c81eb525" data-domains="poker.vaari.dev"></script>
 </head>
 <body>
 <div class="app" id="app" data-view="table" data-lens="decide" data-phase="loading">
@@ -127,7 +128,7 @@
   <button type="button" data-do="drill">Start 10-spot leak drill</button>
   <button type="button" data-do="end">End session &amp; reveal opponent</button>
   <hr>
-  <button type="button" data-do="settings">Settings &amp; Claude API</button>
+  <button type="button" data-do="settings">Settings &amp; AI Coach</button>
   <button type="button" data-do="help">How it works &amp; shortcuts</button>
 </dialog>
 
@@ -190,36 +191,113 @@
 </dialog>
 
 <!-- SETTINGS DIALOG -->
-<dialog id="dlg-settings" class="dialog" aria-labelledby="settings-title" closedby="any">
-  <form method="dialog" id="settings-form">
-    <h2 id="settings-title">Settings</h2>
-    <fieldset>
-      <legend>Instrument</legend>
-      <label class="check"><input type="checkbox" name="fourColour"><span>Four-colour deck <small>cobalt diamonds, pine clubs</small></span></label>
-      <label class="check"><input type="checkbox" name="fast"><span>Fast opponent <small>skip natural thinking pause</small></span></label>
-    </fieldset>
-    <fieldset>
-      <legend>Claude as your coach (BYOK)</legend>
-      <p class="dialog-note">With your Anthropic API key, Claude explains mistakes and answers follow-up questions grounded strictly in the engine's exact numbers. Your key stays in this browser and is sent only to api.anthropic.com.</p>
-      <label class="field">API key
-        <input type="password" name="apiKey" placeholder="sk-ant-…" autocomplete="off" spellcheck="false">
-      </label>
-      <label class="field">Model
-        <input type="text" name="model" placeholder="claude-opus-5-5" autocomplete="off" spellcheck="false">
-      </label>
-    </fieldset>
-    <fieldset>
-      <legend>Local hand archive</legend>
-      <p class="dialog-note" id="data-note"></p>
-      <div class="field-row">
-        <button type="button" class="btn" id="export">Export .jsonl</button>
-        <button type="button" class="btn" id="import">Import…</button>
-        <button type="button" class="btn btn-danger" id="clear">Delete all</button>
-        <input type="file" id="import-file" accept=".jsonl,.json,.txt" hidden>
-      </div>
-    </fieldset>
-    <div class="dialog-actions">
-      <button type="submit" value="save" class="btn btn-primary" autofocus>Done</button>
+<dialog id="dlg-settings" class="dialog dialog-settings" aria-labelledby="settings-title" closedby="any">
+  <form method="dialog" id="settings-form" class="settings-form">
+    <div class="settings-header">
+      <h2 id="settings-title">Settings</h2>
+      <button type="button" class="dialog-close" data-close aria-label="Close settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <div class="settings-body">
+      <section class="settings-section">
+        <div class="settings-section-head">
+          <span class="eyebrow">AI Coach · BYOK</span>
+          <span class="scope-pill" id="llm-scope-badge">Session-only</span>
+        </div>
+
+        <div class="provider-rail" id="llm-providers" role="tablist" aria-label="AI provider"></div>
+
+        <div class="settings-group">
+          <div class="field-head">
+            <label for="llm-key" id="llm-key-label">Google Gemini API key</label>
+            <span class="host-pill" id="llm-host-pill">generativelanguage.googleapis.com</span>
+          </div>
+          <div class="key-row">
+            <div class="key-input-shell">
+              <input type="password" name="apiKey" id="llm-key" placeholder="AIza…" autocomplete="off" spellcheck="false">
+              <button type="button" class="eye-btn" id="llm-key-toggle" aria-label="Show API key" aria-pressed="false" title="Show API key">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
+            <button type="button" class="btn btn-verify" id="llm-test">Verify</button>
+          </div>
+        </div>
+
+        <div class="settings-group">
+          <div class="field-head">
+            <label for="llm-model">Model</label>
+            <button type="button" class="text-action brass" id="llm-fetch-link">↻ Fetch live models</button>
+          </div>
+          <div class="model-cards" id="llm-presets"></div>
+          <input type="text" name="model" id="llm-model" class="model-input mono" list="llm-model-list" placeholder="Custom model ID" autocomplete="off" spellcheck="false">
+          <datalist id="llm-model-list"></datalist>
+          <select id="llm-fetched-select" class="model-select" aria-label="Models loaded from provider" hidden></select>
+          <div class="llm-status" id="llm-status" role="status" aria-live="polite" hidden></div>
+        </div>
+
+        <div class="persist-row">
+          <label class="toggle-row">
+            <span class="toggle">
+              <input type="checkbox" name="rememberKey" id="llm-remember">
+              <span class="toggle-track" aria-hidden="true"></span>
+            </span>
+            <span class="toggle-copy">
+              <b>Remember keys in this browser</b>
+              <small>Leave off on shared devices · keys never leave your browser</small>
+            </span>
+          </label>
+          <div class="clear-links">
+            <button type="button" class="text-action danger" id="llm-key-clear" hidden>Clear key</button>
+            <button type="button" class="text-action danger" id="llm-clear-all" hidden>Clear all</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="settings-section">
+        <span class="eyebrow">Table Preferences</span>
+        <div class="pref-grid">
+          <label class="pref-card">
+            <span class="toggle-copy">
+              <b>Four-colour deck</b>
+              <small>Cobalt diamonds, pine clubs</small>
+            </span>
+            <span class="toggle">
+              <input type="checkbox" name="fourColour">
+              <span class="toggle-track" aria-hidden="true"></span>
+            </span>
+          </label>
+          <label class="pref-card">
+            <span class="toggle-copy">
+              <b>Fast opponent</b>
+              <small>Skip thinking pause</small>
+            </span>
+            <span class="toggle">
+              <input type="checkbox" name="fast">
+              <span class="toggle-track" aria-hidden="true"></span>
+            </span>
+          </label>
+        </div>
+      </section>
+
+      <section class="settings-section">
+        <span class="eyebrow">Local Hand Archive</span>
+        <div class="archive-bar">
+          <span class="mono dim" id="data-note"></span>
+          <div class="archive-actions">
+            <button type="button" class="text-action" id="export">Export .jsonl</button>
+            <button type="button" class="text-action" id="import">Import…</button>
+            <button type="button" class="text-action danger" id="clear">Delete all</button>
+            <input type="file" id="import-file" accept=".jsonl,.json,.txt" hidden>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="settings-footer">
+      <button type="button" class="btn btn-ghost" data-close>Cancel</button>
+      <button type="submit" value="save" class="btn btn-primary">Save settings</button>
     </div>
   </form>
 </dialog>
@@ -285,7 +363,7 @@
       <tr><th><kbd>←</kbd> <kbd>→</kbd></th><td>Adjust bet size</td><th><kbd>Space</kbd></th><td>Deal next hand / spot</td></tr>
       <tr><th><kbd>1</kbd>–<kbd>6</kbd></th><td>Answer Socratic question</td><th><kbd>Esc</kbd></th><td>Skip question</td></tr>
       <tr><th><kbd>N</kbd></th><td>Peek / toggle live EV &amp; range</td><th><kbd>D</kbd></th><td>Toggle autopsy / coach log</td></tr>
-      <tr><th><kbd>/</kbd></th><td>Ask Claude</td><th><kbd>?</kbd></th><td>This panel</td></tr>
+      <tr><th><kbd>/</kbd></th><td>Ask AI coach</td><th><kbd>?</kbd></th><td>This panel</td></tr>
     </table>
     <div class="dialog-actions">
       <button type="submit" class="btn btn-primary" autofocus>Got it</button>

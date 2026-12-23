@@ -1,10 +1,7 @@
 # syntax=docker/dockerfile:1
 
-ARG RUST_VERSION=1.100.0
-ARG DEBIAN_RELEASE=trixie
-
 # Toolchain plus sources; shared by the test and build stages.
-FROM rust:${RUST_VERSION}-slim-${DEBIAN_RELEASE} AS source
+FROM rust:1.100.1-slim-trixie@sha256:391b75c3f92c9be38199a8c5b93a4e05394f1b33e288aac99f327706f918a578 AS source
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
@@ -31,6 +28,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     ./web/build.sh && cp -r web/www /site
 
 # A static site: nothing of the game runs on the server.
-FROM nginxinc/nginx-unprivileged:alpine AS runtime
+FROM nginxinc/nginx-unprivileged:1.31.7-alpine@sha256:b5047b9b76845eac124358373c6852377c52e4b05834a47647e955dd91cb8f1e AS runtime
+COPY web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /site /usr/share/nginx/html
 EXPOSE 8080

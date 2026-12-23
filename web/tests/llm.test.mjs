@@ -163,7 +163,16 @@ test('askLLM sets Gemini 2.5 thinkingConfig, strips thoughts, and unwraps array 
       system: 'Coach',
       messages: [{ role: 'user', content: 'Hi' }],
     }, () => {});
-    assert.deepEqual(bodies[1].generationConfig, { maxOutputTokens: 2048, thinkingConfig: { thinkingBudget: 1024 } });
+    assert.deepEqual(bodies[1].generationConfig, { maxOutputTokens: 4096, thinkingConfig: { thinkingBudget: 1024 } });
+
+    await askLLM({
+      provider: 'gemini',
+      key: 'AIza-demo',
+      model: 'gemini-helium',
+      system: 'Coach',
+      messages: [{ role: 'user', content: 'Hi' }],
+    }, () => {});
+    assert.deepEqual(bodies[2].generationConfig, { maxOutputTokens: 8192 });
   });
 
   await withMockFetch(async () => new Response(
@@ -237,7 +246,7 @@ test('askLLM handles OpenAI reasoning_effort, refusals, finish_reason, and OpenR
   }, async () => {
     const out = await askLLM({ provider: 'openai', key: 'sk-oai', model: 'o4-mini', system: 'S', messages: [] }, () => {});
     assert.equal(out, 'Bet half pot.');
-    assert.equal(seen[0].body.max_completion_tokens, 2048);
+    assert.equal(seen[0].body.max_completion_tokens, 4096);
     assert.equal(seen[0].body.reasoning_effort, 'low');
     assert.equal(seen[0].body.max_tokens, undefined);
 
@@ -245,7 +254,7 @@ test('askLLM handles OpenAI reasoning_effort, refusals, finish_reason, and OpenR
       askLLM({ provider: 'openai', key: 'sk-oai', model: 'gpt-4.1-mini', system: 'S', messages: [] }, () => {}),
       /OpenAI declined: Cannot assist/,
     );
-    assert.equal(seen[1].body.max_completion_tokens, 1024);
+    assert.equal(seen[1].body.max_completion_tokens, 4096);
     assert.equal(seen[1].body.reasoning_effort, undefined);
 
     await assert.rejects(
@@ -253,7 +262,7 @@ test('askLLM handles OpenAI reasoning_effort, refusals, finish_reason, and OpenR
       /Provider overloaded/,
     );
     assert.equal(seen[2].headers['HTTP-Referer'], undefined);
-    assert.equal(seen[2].body.max_tokens, 1024);
+    assert.equal(seen[2].body.max_tokens, 4096);
 
     await assert.rejects(
       askLLM({ provider: 'openrouter', key: 'sk-or', model: 'google/gemini-2.5-flash', system: 'S', messages: [] }, () => {}),

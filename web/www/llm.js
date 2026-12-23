@@ -301,10 +301,11 @@ async function askAnthropic({ key, model, system, messages, signal }, onText) {
 }
 
 function geminiGenerationConfig(model) {
-  // Gemini 2.5 counts hidden thinking tokens against maxOutputTokens.
+  // Thinking models count hidden reasoning tokens against maxOutputTokens; keep a
+  // generous ceiling on unknown/newer models so thoughts never starve the reply.
   if (/^gemini-2\.5-flash/i.test(model)) return { maxOutputTokens: 1024, thinkingConfig: { thinkingBudget: 0 } };
-  if (/^gemini-2\.5-pro/i.test(model)) return { maxOutputTokens: 2048, thinkingConfig: { thinkingBudget: 1024 } };
-  return { maxOutputTokens: 1024 };
+  if (/^gemini-2\.5-pro/i.test(model)) return { maxOutputTokens: 4096, thinkingConfig: { thinkingBudget: 1024 } };
+  return { maxOutputTokens: 8192 };
 }
 
 async function askGemini({ key, model, system, messages, signal }, onText) {
@@ -411,13 +412,12 @@ export async function askLLM({ provider, key, model, system, messages, signal: e
       return askGemini({ key, model, system, messages, signal }, onText);
     case 'openai': {
       const chosen = model || PROVIDERS.openai.defaultModel;
-      const isReasoning = /^(o[134]|gpt-5)/i.test(chosen);
       return askOpenAICompatible({
         providerName: 'OpenAI',
         url: 'https://api.openai.com/v1/chat/completions',
         key, model: chosen, system, messages,
         tokenField: 'max_completion_tokens',
-        maxTokens: isReasoning ? 2048 : 1024,
+        maxTokens: 4096,
         extraBody: /^(o[34]|gpt-5)/i.test(chosen) ? { reasoning_effort: 'low' } : {},
         signal,
       }, onText);
@@ -427,7 +427,7 @@ export async function askLLM({ provider, key, model, system, messages, signal: e
         providerName: 'OpenRouter',
         url: 'https://openrouter.ai/api/v1/chat/completions',
         key, model: model || PROVIDERS.openrouter.defaultModel, system, messages,
-        tokenField: 'max_tokens', maxTokens: 1024,
+        tokenField: 'max_tokens', maxTokens: 4096,
         extraHeaders: { 'X-Title': 'poker' },
         signal,
       }, onText);

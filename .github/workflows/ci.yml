@@ -68,8 +68,19 @@ jobs:
             cargo install wasm-bindgen-cli --version "$version" --locked --force
           fi
       - run: ./web/build.sh
-      - name: Check the page's scripts
-        run: for f in web/www/*.js; do node --check "$f"; done
+      - name: Check and test the page's scripts
+        run: |
+          for f in web/www/*.js; do node --check "$f"; done
+          node --test web/tests/*.test.mjs
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          csp = lambda p: re.search(r"connect-src [^;\"]+", Path(p).read_text(encoding="utf-8")).group(0)
+          html_csp = csp("web/www/index.html")
+          nginx_csp = csp("web/nginx.conf")
+          pages_csp = csp(".github/workflows/pages.yml")
+          assert html_csp == nginx_csp == pages_csp, (html_csp, nginx_csp, pages_csp)
+          PY
 
   docker:
     name: Docker build and smoke test

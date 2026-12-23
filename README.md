@@ -30,7 +30,7 @@ drill replays the costliest ones as practice.
 It is a static web page. The rules engine, the opponents and the coach are
 compiled to WebAssembly and run in your browser, on a laptop or a phone, online
 or off. Nothing of the game runs on a server and your hands stay on the
-device unless you enable the optional Claude coach.
+device unless you enable the optional AI coach.
 
 ## Features
 
@@ -141,17 +141,19 @@ result). The session panel breaks the cost down by street and by kind of
 mistake, and scores the coach's questions by skill.
 
 With your own API key (Settings), you can connect Google Gemini, Anthropic
-Claude, OpenAI, OpenRouter, or a custom/local OpenAI-compatible server and pick
-any model (with live key verification and model discovery). The model receives
-the engine's facts for each decision (the hand so far, equity, pot odds, the
-bot's likely hands, the value of every option and your recurring leaks) and is
-told to use only those numbers, lead with the verdict, and cut anything that
-does not help the decision. Replies stream into the coach panel. Keys are kept
-in your tab's session storage by default (with an opt-in checkbox to remember
-them in local storage across restarts, saved separately per provider) and are
-sent straight to the provider you chose; each request sends the current hand's
-conversation and is billed to your key. Hand data never leaves your device
-unless you enable an AI coach.
+Claude, OpenAI, OpenRouter, or a local OpenAI-compatible server (such as Ollama
+or LM Studio on `localhost`) and pick any model (with live key verification and
+model discovery). Self-hosted Docker deployments can also allow custom remote
+HTTPS endpoints via `web/nginx.conf`. The model receives the engine's facts for
+each decision (the hand so far, equity, pot odds, the bot's likely hands, the
+value of every option and your recurring leaks) and is told to use only those
+numbers, lead with the verdict, and cut anything that does not help the
+decision. Replies stream into the coach panel. Keys are kept in your tab's
+session storage by default (with an opt-in checkbox to remember them in local
+storage across restarts, saved separately per provider) and are sent straight to
+the provider you chose; each request sends the current hand's conversation and
+is billed to your key. Hand data never leaves your device unless you enable an
+AI coach.
 
 The coach measures in pots, not big blinds. After the flop sizes are shares
 of the pot; before it, multiples of the bet faced (2.5x, 3x). Each option is

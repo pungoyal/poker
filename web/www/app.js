@@ -3,7 +3,8 @@
 // keyboard ergonomics, navigation, and optional BYOK AI coach streaming.
 
 import {
-  PROVIDER_ORDER, PROVIDERS, activeCoach, askLLM, cleanBaseUrl, fetchModels, normalizeSettings,
+  PROVIDER_ORDER, PROVIDERS, activeCoach, askLLM, baseUrlHost, cleanBaseUrl,
+  fetchModels, loadStoredSettings, normalizeSettings, saveStoredKeys, stripProviderKeys,
 } from './llm.js';
 import * as hands from './hands.js';
 
@@ -54,101 +55,24 @@ const STREETS = ['Preflop', 'Flop', 'Turn', 'River'];
 
 // ---- state ----------------------------------------------------------------
 
-function readStorage(storage, key) {
-  try { return storage.getItem(key); } catch { return null; }
-}
+const KEY_STORAGE = {
+  local: localStorage,
+  session: sessionStorage,
+  settingsSlot: STORE.settings,
+  keysSlot: STORE.apiKeys,
+  legacyKeySlot: STORE.apiKey,
+};
 
-function readJsonStorage(storage, key) {
-  const raw = readStorage(storage, key);
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch { return null; }
-}
-
-function stripProviderKeys(providers) {
-  const out = {};
-  for (const id of PROVIDER_ORDER) {
-    const p = providers[id] ?? {};
-    out[id] = {
-      model: p.model ?? '',
-      ...(id === 'custom' ? { baseUrl: p.baseUrl ?? PROVIDERS.custom.defaultBaseUrl } : {}),
-    };
+function persistApiKeys(providers, remember) {
+  const res = saveStoredKeys(providers, remember, KEY_STORAGE);
+  if (!res.ok) {
+    toast(res.action === 'clear'
+      ? 'This browser is not letting the page clear your API keys.'
+      : res.action === 'clear_other'
+        ? 'API keys saved, but could not clear the previous browser storage copy.'
+        : 'This browser is not letting the page save your API keys.');
   }
-  return out;
-}
-
-function saveApiKeys(providers, remember) {
-  const keys = {};
-  for (const id of PROVIDER_ORDER) {
-    const k = String(providers[id]?.key ?? '').trim();
-    if (k) keys[id] = k;
-  }
-  let ok = true;
-  for (const s of [sessionStorage, localStorage]) {
-    try { s.removeItem(STORE.apiKeys); } catch { ok = false; }
-    try { s.removeItem(STORE.apiKey); } catch { ok = false; }
-  }
-  if (!Object.keys(keys).length) {
-    if (!ok) toast('This browser is not letting the page clear your API keys.');
-    return ok;
-  }
-  try {
-    (remember ? localStorage : sessionStorage).setItem(STORE.apiKeys, JSON.stringify(keys));
-    return true;
-  } catch {
-    toast('This browser is not letting the page save your API keys.');
-    return false;
-  }
-}
-
-function loadSettings() {
-  const saved = load(STORE.settings, {});
-  const hadEmbeddedKey = Boolean(
-    (saved && typeof saved === 'object' && 'apiKey' in saved) ||
-    PROVIDER_ORDER.some((id) => saved?.providers?.[id]?.key),
-  );
-  const settings = normalizeSettings(saved);
-  let rememberKey = false;
-
-  const sessMap = readJsonStorage(sessionStorage, STORE.apiKeys);
-  const persMap = readJsonStorage(localStorage, STORE.apiKeys);
-  if (sessMap) {
-    for (const id of PROVIDER_ORDER) {
-      if (typeof sessMap[id] === 'string') settings.providers[id].key = sessMap[id];
-    }
-  } else if (persMap) {
-    rememberKey = true;
-    for (const id of PROVIDER_ORDER) {
-      if (typeof persMap[id] === 'string') settings.providers[id].key = persMap[id];
-    }
-  } else {
-    // Migrate single-key storage from earlier versions into Anthropic.
-    const sessLegacy = readStorage(sessionStorage, STORE.apiKey);
-    const persLegacy = readStorage(localStorage, STORE.apiKey);
-    if (sessLegacy) {
-      settings.providers.anthropic.key = sessLegacy;
-      settings.provider = 'anthropic';
-    } else if (persLegacy) {
-      settings.providers.anthropic.key = persLegacy;
-      settings.provider = 'anthropic';
-      rememberKey = true;
-    } else if (hadEmbeddedKey) {
-      rememberKey = true;
-    }
-  }
-
-  if (hadEmbeddedKey) {
-    store(STORE.settings, {
-      fourColour: settings.fourColour,
-      fast: settings.fast,
-      provider: settings.provider,
-      providers: stripProviderKeys(settings.providers),
-    });
-    saveApiKeys(settings.providers, rememberKey);
-  }
-  return { ...settings, rememberKey };
+  return res.ok;
 }
 
 const S = {
@@ -158,7 +82,7 @@ const S = {
   lens: 'decide',      // mobile lens: 'decide' | 'range' | 'read'
   spectrumTab: 'auto', // 'auto' | 'autopsy' | 'log'
   rangeTab: 'auto',    // 'auto' | 'likelihood' | 'response'
-  settings: loadSettings(),
+  settings: loadStoredSettings(KEY_STORAGE),
   friends: load(STORE.friends, DEFAULT_FRIENDS),
   history: [],
   elsewhere: false,
@@ -237,6 +161,9 @@ let engineReady;
 let crashes = 0;
 
 function startEngine() {
+  abortCoachStream();
+  S.coachLabels.clear();
+  S.streams.clear();
   worker?.terminate();
   for (const resolve of waiting.values()) resolve({ error: 'the engine was restarted', dropped: true });
   waiting.clear();
@@ -1269,7 +1196,7 @@ function drawHub(view) {
     <div class="page-head">
       <div>
         <h1>Training Command Center</h1>
-        <p>100% local Rust/WASM Bayesian engine · your hands stay on this device unless you enable Claude.</p>
+        <p>100% local Rust/WASM Bayesian engine · your hands stay on this device unless you enable the optional AI coach.</p>
       </div>
       <div class="page-actions">
         <span class="badge badge-sage">● Local WASM · Offline Ready</span>
@@ -1636,6 +1563,8 @@ function randomSeed() {
 
 async function newSession({ opponent = 'mystery', custom = null, mode = (S.view?.kind === 'play' ? S.view.mode : 'teach'), stack = 100, seed = '' } = {}) {
   const chosen = String(seed).trim() || randomSeed();
+  abortCoachStream();
+  S.coachLabels.clear();
   S.summaryId = null;
   S.reportOpened = false;
   setPage('table');
@@ -1790,6 +1719,18 @@ async function resume() {
 
 let settingsDraft = null;
 const fetchedModels = new Map();
+let testController = null;
+let testSeq = 0;
+
+function abortModelTest() {
+  testSeq++;
+  if (testController) {
+    testController.abort();
+    testController = null;
+  }
+  const btn = $('llm-test');
+  if (btn) btn.disabled = false;
+}
 
 function syncDraftFromInputs() {
   if (!settingsDraft) return;
@@ -1808,9 +1749,29 @@ function setLlmStatus(kind, message) {
   el.hidden = !message;
 }
 
+function updateClearAllVisibility() {
+  const anyStored = PROVIDER_ORDER.some((id) =>
+    Boolean(S.settings.providers[id]?.key.trim() || settingsDraft?.providers[id]?.key.trim()));
+  $('llm-clear-all').hidden = !anyStored;
+}
+
+function updateModelSelectionState(providerId, currentModel) {
+  const meta = PROVIDERS[providerId];
+  const effective = currentModel || meta.defaultModel;
+  for (const chip of $('llm-presets').querySelectorAll('[data-preset-model]')) {
+    chip.classList.toggle('is-active', chip.dataset.presetModel === effective);
+  }
+  const select = $('llm-fetched-select');
+  if (!select.hidden) {
+    const hasMatch = [...select.options].some((o) => o.value && o.value === effective);
+    select.value = hasMatch ? effective : '';
+  }
+}
+
 function renderModelOptions(providerId, currentModel) {
   const meta = PROVIDERS[providerId];
   const live = fetchedModels.get(providerId) ?? [];
+  const effective = currentModel || meta.defaultModel;
   const seen = new Set();
   const options = [];
   for (const item of [...meta.presets, ...live]) {
@@ -1820,7 +1781,7 @@ function renderModelOptions(providerId, currentModel) {
   }
 
   $('llm-presets').innerHTML = meta.presets.map((p) =>
-    `<button type="button" class="preset-chip ${currentModel === p.id ? 'is-active' : ''}" data-preset-model="${esc(p.id)}">` +
+    `<button type="button" class="preset-chip ${effective === p.id ? 'is-active' : ''}" data-preset-model="${esc(p.id)}">` +
     `${esc(p.label)}${p.note ? ` <small>${esc(p.note)}</small>` : ''}</button>`).join('');
   $('llm-presets').hidden = !meta.presets.length;
 
@@ -1829,9 +1790,9 @@ function renderModelOptions(providerId, currentModel) {
 
   const select = $('llm-fetched-select');
   if (live.length) {
-    const hasCurrent = live.some((m) => m.id === currentModel);
+    const hasCurrent = live.some((m) => m.id === effective);
     select.innerHTML = `<option value="">Choose from ${live.length} live models…</option>` +
-      live.map((m) => `<option value="${esc(m.id)}" ${m.id === currentModel ? 'selected' : ''}>${esc(m.label !== m.id ? `${m.label} (${m.id})` : m.id)}</option>`).join('');
+      live.map((m) => `<option value="${esc(m.id)}" ${m.id === effective ? 'selected' : ''}>${esc(m.label !== m.id ? `${m.label} (${m.id})` : m.id)}</option>`).join('');
     if (!hasCurrent) select.value = '';
     select.hidden = false;
   } else {
@@ -1840,22 +1801,37 @@ function renderModelOptions(providerId, currentModel) {
   }
 }
 
-function renderSettingsProvider() {
+function updateProviderTabs() {
+  if (!settingsDraft) return;
+  const p = settingsDraft.provider;
+  const container = $('llm-providers');
+  if (!container.children.length) {
+    container.innerHTML = PROVIDER_ORDER.map((id) =>
+      `<button type="button" role="tab" class="provider-tab" data-provider="${id}" aria-selected="false" tabindex="-1"></button>`).join('');
+  }
+  for (const btn of container.querySelectorAll('[data-provider]')) {
+    const id = btn.dataset.provider;
+    const pm = PROVIDERS[id];
+    const pc = settingsDraft.providers[id];
+    const ready = id === 'custom'
+      ? Boolean(cleanBaseUrl(pc.baseUrl) && pc.model.trim())
+      : Boolean(pc.key.trim());
+    const selected = id === p;
+    btn.setAttribute('aria-selected', String(selected));
+    btn.tabIndex = selected ? 0 : -1;
+    btn.innerHTML = `${ready ? '<span class="provider-dot" aria-hidden="true"></span>' : ''}${esc(pm.short)}${ready ? '<span class="sr-only"> (configured)</span>' : ''}`;
+  }
+}
+
+function renderSettingsProvider({ focusTab = false } = {}) {
   if (!settingsDraft) return;
   const p = settingsDraft.provider;
   const meta = PROVIDERS[p];
   const cfg = settingsDraft.providers[p];
   const form = $('settings-form');
 
-  $('llm-providers').innerHTML = PROVIDER_ORDER.map((id) => {
-    const pm = PROVIDERS[id];
-    const pc = settingsDraft.providers[id];
-    const ready = id === 'custom'
-      ? Boolean(cleanBaseUrl(pc.baseUrl) && pc.model.trim())
-      : Boolean(pc.key.trim());
-    return `<button type="button" role="tab" class="provider-tab" data-provider="${id}" aria-selected="${id === p}">` +
-      `${ready ? '<span class="provider-dot" aria-hidden="true"></span>' : ''}${esc(pm.short)}</button>`;
-  }).join('');
+  updateProviderTabs();
+  if (focusTab) $('llm-providers').querySelector(`[data-provider="${p}"]`)?.focus();
 
   const baseWrap = $('llm-baseurl-wrap');
   baseWrap.hidden = p !== 'custom';
@@ -1873,19 +1849,21 @@ function renderSettingsProvider() {
 
   const modelInput = $('llm-model');
   modelInput.value = cfg.model;
-  modelInput.placeholder = meta.defaultModel || 'e.g. llama3.2, qwen2.5, gpt-4.1-mini';
+  modelInput.placeholder = meta.defaultModel || 'e.g. llama3.2, qwen2.5, mistral';
 
-  const host = p === 'custom' ? (cleanBaseUrl(cfg.baseUrl) || meta.host) : meta.host;
+  const host = p === 'custom' ? (baseUrlHost(cfg.baseUrl) || meta.host) : meta.host;
   $('llm-privacy-note').textContent = p === 'custom'
     ? `Calls ${host} directly from your browser using the OpenAI chat-completions format. Keys stay in this tab's session storage by default and never touch any poker server.`
     : `${meta.name} explains mistakes and answers follow-ups grounded strictly in the engine's numbers. Keys stay in this tab's session storage by default and are sent only to ${host}.`;
 
   $('llm-test').textContent = p === 'custom' ? 'Test endpoint & fetch models' : 'Verify key & fetch models';
   renderModelOptions(p, cfg.model);
+  updateClearAllVisibility();
   setLlmStatus('', '');
 }
 
 function openSettings() {
+  abortModelTest();
   const form = $('settings-form');
   form.elements.fourColour.checked = S.settings.fourColour;
   form.elements.fast.checked = S.settings.fast;
@@ -1989,17 +1967,33 @@ async function importHands(file) {
 // ---- BYOK AI Coach streaming ----------------------------------------------
 
 let talking = Promise.resolve();
+let streamController = null;
+let streamEpoch = 0;
+
+function abortCoachStream() {
+  streamEpoch++;
+  if (streamController) {
+    streamController.abort();
+    streamController = null;
+  }
+}
 
 function explain(kind, text = '', review = undefined) {
-  const coach = activeCoach(S.settings);
-  if (!coach.configured) return;
+  if (!activeCoach(S.settings).configured) return;
+  const myEpoch = streamEpoch;
   talking = talking.then(async () => {
+    if (myEpoch !== streamEpoch) return;
+    const coach = activeCoach(S.settings);
+    if (!coach.configured) return;
     const reply = await run({ cmd: 'chat', kind, text, review });
     const chat = reply.chat;
-    if (!chat) return;
+    if (!chat || myEpoch !== streamEpoch) return;
     S.coachLabels.set(chat.id, coach.shortModel);
     if (kind === 'summary') S.summaryId = chat.id;
+    const controller = new AbortController();
+    streamController = controller;
     const onText = (soFar) => {
+      if (myEpoch !== streamEpoch) return;
       S.streams.set(chat.id, soFar);
       const target = document.querySelector(`[data-stream-id="${chat.id}"]`);
       if (target) {
@@ -2011,7 +2005,7 @@ function explain(kind, text = '', review = undefined) {
         drawSpectrum(S.view);
       }
       const slot = $('report-coach');
-      if (kind === 'summary' && slot) {
+      if (kind === 'summary' && slot && S.summaryId === chat.id) {
         slot.hidden = false;
         slot.innerHTML = `<div class="eyebrow brass" style="margin-bottom:4px">${esc(coach.shortModel)} Summary</div>${esc(soFar)}`;
       }
@@ -2022,13 +2016,21 @@ function explain(kind, text = '', review = undefined) {
         key: coach.key,
         model: coach.model,
         baseUrl: coach.baseUrl,
+        signal: controller.signal,
         ...chat,
       }, onText);
       S.streams.delete(chat.id);
+      if (myEpoch !== streamEpoch) return;
       await run({ cmd: 'chat_done', id: chat.id, text: full });
     } catch (error) {
       S.streams.delete(chat.id);
+      if (error?.name === 'AbortError' || myEpoch !== streamEpoch) {
+        await run({ cmd: 'chat_fail', id: chat.id, error: 'cancelled' }, { quiet: true });
+        return;
+      }
       await run({ cmd: 'chat_fail', id: chat.id, error: error.message });
+    } finally {
+      if (streamController === controller) streamController = null;
     }
   }).catch((error) => toast(String(error)));
 }
@@ -2094,13 +2096,15 @@ document.addEventListener('click', (event) => {
   if ('close' in el.dataset) return el.closest('dialog').close();
   if (el.closest('#menu')) $('menu').close();
   if (el.dataset.provider && settingsDraft) {
+    abortModelTest();
     syncDraftFromInputs();
     settingsDraft.provider = el.dataset.provider;
-    renderSettingsProvider();
+    renderSettingsProvider({ focusTab: true });
   } else if (el.dataset.presetModel && settingsDraft) {
     $('llm-model').value = el.dataset.presetModel;
     syncDraftFromInputs();
-    renderModelOptions(settingsDraft.provider, el.dataset.presetModel);
+    updateModelSelectionState(settingsDraft.provider, el.dataset.presetModel);
+    updateProviderTabs();
   } else if (el.dataset.nav) setPage(el.dataset.nav);
   else if (el.dataset.lens) setLens(el.dataset.lens);
   else if (el.dataset.mode) run({ cmd: 'mode', mode: el.dataset.mode });
@@ -2133,15 +2137,31 @@ document.addEventListener('input', (event) => {
     setBet(Number(event.target.value) * S.view.bb, 'input');
   }
   if (event.target.closest('#friend-form') && event.target.type === 'range') updateFriendPreview();
-  if (event.target.id === 'llm-key') $('llm-key-clear').hidden = !event.target.value.trim();
+  if (event.target.id === 'llm-key' && settingsDraft) {
+    abortModelTest();
+    $('llm-key-clear').hidden = !event.target.value.trim();
+    syncDraftFromInputs();
+    fetchedModels.delete(settingsDraft.provider);
+    renderModelOptions(settingsDraft.provider, settingsDraft.providers[settingsDraft.provider].model);
+    updateProviderTabs();
+    updateClearAllVisibility();
+    setLlmStatus('', '');
+  }
   if (event.target.id === 'llm-baseurl' && settingsDraft?.provider === 'custom') {
-    const host = cleanBaseUrl(event.target.value) || PROVIDERS.custom.host;
+    abortModelTest();
+    syncDraftFromInputs();
+    fetchedModels.delete('custom');
+    renderModelOptions('custom', settingsDraft.providers.custom.model);
+    updateProviderTabs();
+    setLlmStatus('', '');
+    const host = baseUrlHost(event.target.value) || PROVIDERS.custom.host;
     $('llm-privacy-note').textContent =
       `Calls ${host} directly from your browser using the OpenAI chat-completions format. Keys stay in this tab's session storage by default and never touch any poker server.`;
   }
   if (event.target.id === 'llm-model' && settingsDraft) {
     syncDraftFromInputs();
-    renderModelOptions(settingsDraft.provider, event.target.value.trim());
+    updateModelSelectionState(settingsDraft.provider, event.target.value.trim());
+    updateProviderTabs();
   }
 });
 
@@ -2152,7 +2172,8 @@ document.addEventListener('change', (event) => {
   if (event.target.id === 'llm-fetched-select' && event.target.value && settingsDraft) {
     $('llm-model').value = event.target.value;
     syncDraftFromInputs();
-    renderModelOptions(settingsDraft.provider, event.target.value);
+    updateModelSelectionState(settingsDraft.provider, event.target.value);
+    updateProviderTabs();
   }
 });
 
@@ -2208,6 +2229,16 @@ $('dlg-report').addEventListener('close', (event) => {
   else if (v === 'back') resume();
   else if (v === 'opponents') setPage('opponents');
 });
+$('llm-providers').addEventListener('keydown', (event) => {
+  if (!settingsDraft || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+  event.preventDefault();
+  abortModelTest();
+  syncDraftFromInputs();
+  const idx = PROVIDER_ORDER.indexOf(settingsDraft.provider);
+  const delta = event.key === 'ArrowRight' ? 1 : -1;
+  settingsDraft.provider = PROVIDER_ORDER[(idx + delta + PROVIDER_ORDER.length) % PROVIDER_ORDER.length];
+  renderSettingsProvider({ focusTab: true });
+});
 $('llm-key-toggle').addEventListener('click', () => {
   const input = $('llm-key');
   const show = input.type === 'password';
@@ -2216,58 +2247,115 @@ $('llm-key-toggle').addEventListener('click', () => {
   $('llm-key-toggle').setAttribute('aria-pressed', String(show));
 });
 $('llm-key-clear').addEventListener('click', () => {
+  if (!settingsDraft) return;
+  abortModelTest();
+  abortCoachStream();
+  const p = settingsDraft.provider;
   const input = $('llm-key');
   input.value = '';
   $('llm-key-clear').hidden = true;
-  syncDraftFromInputs();
+  settingsDraft.providers[p].key = '';
+  S.settings.providers[p].key = '';
+  fetchedModels.delete(p);
+  const anyLeft = PROVIDER_ORDER.some((id) => S.settings.providers[id].key.trim());
+  if (!anyLeft) {
+    S.settings.rememberKey = false;
+    $('settings-form').elements.rememberKey.checked = false;
+  }
+  if (persistApiKeys(S.settings.providers, S.settings.rememberKey)) {
+    toast(`${PROVIDERS[p].short} API key cleared from this browser.`);
+  }
   renderSettingsProvider();
+  if (S.view) draw(S.view);
   input.focus();
+});
+$('llm-clear-all').addEventListener('click', () => {
+  if (!settingsDraft) return;
+  abortModelTest();
+  abortCoachStream();
+  for (const id of PROVIDER_ORDER) {
+    settingsDraft.providers[id].key = '';
+    S.settings.providers[id].key = '';
+    fetchedModels.delete(id);
+  }
+  S.settings.rememberKey = false;
+  $('settings-form').elements.rememberKey.checked = false;
+  if (persistApiKeys(S.settings.providers, false)) {
+    toast('All saved API keys cleared from this browser.');
+  }
+  renderSettingsProvider();
+  if (S.view) draw(S.view);
 });
 $('llm-test').addEventListener('click', async () => {
   if (!settingsDraft) return;
+  abortModelTest();
   syncDraftFromInputs();
   const provider = settingsDraft.provider;
   const cfg = settingsDraft.providers[provider];
+  const seq = ++testSeq;
+  const controller = new AbortController();
+  testController = controller;
   const btn = $('llm-test');
   btn.disabled = true;
   setLlmStatus('', 'Contacting provider…');
   try {
-    const models = await fetchModels({ provider, key: cfg.key, baseUrl: cfg.baseUrl });
+    const models = await fetchModels({ provider, key: cfg.key, baseUrl: cfg.baseUrl, signal: controller.signal });
+    if (seq !== testSeq || !$('dlg-settings').open || settingsDraft?.provider !== provider) return;
     fetchedModels.set(provider, models);
     if (!cfg.model && models.length) {
       cfg.model = models[0].id;
       $('llm-model').value = cfg.model;
     }
     renderModelOptions(provider, cfg.model);
+    updateProviderTabs();
     setLlmStatus('ok', `✓ Connected · ${plural(models.length, 'model')} available`);
   } catch (error) {
+    if (error?.name === 'AbortError' || seq !== testSeq || !$('dlg-settings').open || settingsDraft?.provider !== provider) return;
     setLlmStatus('err', error.message);
   } finally {
-    btn.disabled = false;
+    if (testController === controller) testController = null;
+    if (seq === testSeq) btn.disabled = false;
   }
 });
 $('dlg-settings').addEventListener('close', (event) => {
+  abortModelTest();
   const save = event.target.returnValue === 'save';
   event.target.returnValue = '';
-  if (!save || !settingsDraft) return;
-  syncDraftFromInputs();
+  const draft = settingsDraft;
+  settingsDraft = null;
+  if (!save || !draft) return;
   const form = $('settings-form');
+  const p = draft.provider;
+  draft.providers[p].key = form.elements.apiKey.value.trim();
+  draft.providers[p].model = form.elements.model.value.trim();
+  if (p === 'custom') draft.providers[p].baseUrl = form.elements.baseUrl.value.trim();
+  const rawCustomUrl = p === 'custom' ? draft.providers.custom.baseUrl : '';
   const normalized = normalizeSettings({
     fourColour: form.elements.fourColour.checked,
     fast: form.elements.fast.checked,
-    provider: settingsDraft.provider,
-    providers: settingsDraft.providers,
+    provider: draft.provider,
+    providers: draft.providers,
   });
   const anyKey = PROVIDER_ORDER.some((id) => normalized.providers[id].key.trim());
   const rememberKey = Boolean(anyKey && form.elements.rememberKey.checked);
+  const prevCoach = activeCoach(S.settings);
   S.settings = { ...normalized, rememberKey };
+  const nextCoach = activeCoach(S.settings);
+  if (prevCoach.provider !== nextCoach.provider || prevCoach.key !== nextCoach.key || prevCoach.model !== nextCoach.model) {
+    abortCoachStream();
+  }
   store(STORE.settings, {
     fourColour: S.settings.fourColour,
     fast: S.settings.fast,
     provider: S.settings.provider,
     providers: stripProviderKeys(S.settings.providers),
   });
-  saveApiKeys(S.settings.providers, rememberKey);
+  persistApiKeys(S.settings.providers, rememberKey);
+  if (p === 'custom' && rawCustomUrl && !cleanBaseUrl(rawCustomUrl)) {
+    toast('Base URL must use https:// or http://localhost — reset to default.');
+  } else if (S.settings.provider === 'custom' && !S.settings.providers.custom.model.trim()) {
+    toast('Local / Custom saved — add a model ID to activate the AI coach.');
+  }
   if (S.view) draw(S.view);
 });
 $('dlg-elsewhere').addEventListener('cancel', (e) => e.preventDefault());

@@ -932,8 +932,19 @@ dialog.menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
   background: var(--bg); border: 1px solid var(--line-strong); border-radius: var(--r-sm);
   padding: 8px 10px; color: var(--ink); font-size: 13px;
 }
-.badge-btn { cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+.badge-btn {
+  cursor: pointer; transition: border-color 0.15s, background 0.15s;
+  max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .badge-btn:hover { background: rgba(212,168,83,0.22); border-color: var(--brass); }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+.key-persist-row {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.key-persist-row .check { flex: 1; min-width: 220px; }
 
 .provider-tabs {
   display: flex; flex-wrap: wrap; gap: 5px;

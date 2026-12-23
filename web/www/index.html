@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0D0F0E">
   <meta name="color-scheme" content="dark">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https: http://localhost:* http://127.0.0.1:*; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://generativelanguage.googleapis.com https://api.anthropic.com https://api.openai.com https://openrouter.ai http://localhost:* http://127.0.0.1:*; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
   <meta name="description" content="A heads-up No-Limit Hold'em exploitative trainer: Bayesian range inference, in-place EV spectrum, 2D archetype compass, and Socratic coaching.">
   <title>poker · exploitative trainer</title>
   <link rel="manifest" href="manifest.webmanifest">
@@ -205,20 +205,25 @@
       <legend>AI Coach (BYOK)</legend>
       <p class="dialog-note" id="llm-privacy-note">Choose any provider and model. Keys stay in this tab's session storage by default and are sent only to the provider you select.</p>
       <div class="provider-tabs" id="llm-providers" role="tablist" aria-label="AI provider"></div>
-      <label class="field" id="llm-baseurl-wrap" hidden>Base URL <small>(OpenAI-compatible: Ollama, LM Studio, Groq, etc.)</small>
+      <div class="field" id="llm-baseurl-wrap" hidden>
+        <label for="llm-baseurl">Base URL <small>(OpenAI-compatible: Ollama, LM Studio, or self-hosted endpoint)</small></label>
         <input type="url" name="baseUrl" id="llm-baseurl" placeholder="http://localhost:11434/v1" autocomplete="off" spellcheck="false">
-      </label>
-      <label class="field"><span id="llm-key-label">API key</span>
+      </div>
+      <div class="field">
+        <label for="llm-key" id="llm-key-label">API key</label>
         <div class="input-with-actions">
           <input type="password" name="apiKey" id="llm-key" placeholder="AIza…" autocomplete="off" spellcheck="false">
           <button type="button" class="btn btn-sm" id="llm-key-toggle" aria-pressed="false">Show</button>
           <button type="button" class="btn btn-sm" id="llm-key-clear" hidden>Clear</button>
         </div>
-      </label>
-      <label class="check"><input type="checkbox" name="rememberKey"><span>Remember keys in this browser <small>saved in local storage across restarts; leave off on a shared device</small></span></label>
+      </div>
+      <div class="key-persist-row">
+        <label class="check"><input type="checkbox" name="rememberKey"><span>Remember keys in this browser <small>saved in local storage across restarts; leave off on a shared device</small></span></label>
+        <button type="button" class="btn btn-sm" id="llm-clear-all" hidden>Clear all keys</button>
+      </div>
       <div class="field">
         <div class="mod-head" style="margin:0">
-          <span>Model</span>
+          <label for="llm-model">Model</label>
           <button type="button" class="btn btn-sm" id="llm-test">Verify key &amp; fetch models</button>
         </div>
         <div class="preset-chips" id="llm-presets"></div>
@@ -240,7 +245,7 @@
     </fieldset>
     <div class="dialog-actions">
       <button type="button" class="btn" data-close>Cancel</button>
-      <button type="submit" value="save" class="btn btn-primary" autofocus>Save settings</button>
+      <button type="submit" value="save" class="btn btn-primary">Save settings</button>
     </div>
   </form>
 </dialog>

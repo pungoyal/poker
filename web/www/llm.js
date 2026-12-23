@@ -3,13 +3,12 @@ const ANTHROPIC_FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 const REQUEST_TIMEOUT_MS = 90_000;
 const MODELS_TIMEOUT_MS = 15_000;
 const MAX_ERROR_LEN = 220;
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1']);
 const OPENAI_NON_CHAT = /(embedding|whisper|tts|dall-e|moderation|sora|transcribe|realtime|audio|image|babbage|davinci|omni-moderation)/i;
 
 export const PROVIDERS = {
   gemini: {
     id: 'gemini', name: 'Google Gemini', short: 'Gemini',
-    host: 'generativelanguage.googleapis.com', keyPlaceholder: 'AIza…', keyRequired: true,
+    host: 'generativelanguage.googleapis.com', keyPlaceholder: 'AIza…',
     defaultModel: 'gemini-2.5-flash',
     presets: [
       { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash', note: 'Fast' },
@@ -19,7 +18,7 @@ export const PROVIDERS = {
   },
   anthropic: {
     id: 'anthropic', name: 'Anthropic Claude', short: 'Claude',
-    host: 'api.anthropic.com', keyPlaceholder: 'sk-ant-…', keyRequired: true,
+    host: 'api.anthropic.com', keyPlaceholder: 'sk-ant-…',
     defaultModel: 'claude-opus-5-5',
     presets: [
       { id: 'claude-opus-5-5', label: 'Claude Opus 5.5', note: 'Default' },
@@ -29,7 +28,7 @@ export const PROVIDERS = {
   },
   openai: {
     id: 'openai', name: 'OpenAI', short: 'OpenAI',
-    host: 'api.openai.com', keyPlaceholder: 'sk-…', keyRequired: true,
+    host: 'api.openai.com', keyPlaceholder: 'sk-…',
     defaultModel: 'gpt-4.1-mini',
     presets: [
       { id: 'gpt-4.1-mini', label: 'GPT-4.1 mini', note: 'Fast' },
@@ -40,7 +39,7 @@ export const PROVIDERS = {
   },
   openrouter: {
     id: 'openrouter', name: 'OpenRouter', short: 'OpenRouter',
-    host: 'openrouter.ai', keyPlaceholder: 'sk-or-…', keyRequired: true,
+    host: 'openrouter.ai', keyPlaceholder: 'sk-or-…',
     defaultModel: 'google/gemini-2.5-flash',
     presets: [
       { id: 'google/gemini-2.5-flash', label: 'Gemini 2.5 Flash', note: 'Fast' },
@@ -49,32 +48,11 @@ export const PROVIDERS = {
       { id: 'deepseek/deepseek-chat-v3-0324', label: 'DeepSeek V3', note: 'Value' },
     ],
   },
-  custom: {
-    id: 'custom', name: 'Local / Custom', short: 'Local / Custom',
-    host: 'localhost:11434', keyPlaceholder: 'Optional for Ollama / LM Studio', keyRequired: false,
-    defaultModel: '', defaultBaseUrl: 'http://localhost:11434/v1',
-    presets: [],
-  },
 };
 
 export const PROVIDER_ORDER = Object.keys(PROVIDERS);
 
 const trunc = (s) => String(s ?? '').trim().slice(0, MAX_ERROR_LEN);
-
-export function cleanBaseUrl(raw) {
-  const trimmed = String(raw ?? '').trim();
-  if (!trimmed) return '';
-  let parsed;
-  try { parsed = new URL(trimmed); } catch { return ''; }
-  if (parsed.username || parsed.password || parsed.search || parsed.hash) return '';
-  if (parsed.protocol === 'http:' ? !LOOPBACK_HOSTS.has(parsed.hostname) : parsed.protocol !== 'https:') return '';
-  return `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
-}
-
-export function baseUrlHost(raw) {
-  const clean = cleanBaseUrl(raw);
-  try { return clean ? new URL(clean).host : ''; } catch { return ''; }
-}
 
 export function normalizeSettings(raw = {}) {
   const providers = {};
@@ -84,7 +62,6 @@ export function normalizeSettings(raw = {}) {
     providers[id] = {
       key: typeof saved?.key === 'string' ? saved.key.trim() : '',
       model: typeof saved?.model === 'string' ? saved.model.trim() : meta.defaultModel,
-      ...(meta.defaultBaseUrl ? { baseUrl: cleanBaseUrl(saved?.baseUrl) || meta.defaultBaseUrl } : {}),
     };
   }
   if (!raw?.providers) {
@@ -101,10 +78,7 @@ export function stripProviderKeys(providers) {
   const out = {};
   for (const id of PROVIDER_ORDER) {
     const p = providers?.[id];
-    out[id] = {
-      model: typeof p?.model === 'string' ? p.model.trim() : '',
-      ...(id === 'custom' ? { baseUrl: cleanBaseUrl(p?.baseUrl) || PROVIDERS.custom.defaultBaseUrl } : {}),
-    };
+    out[id] = { model: typeof p?.model === 'string' ? p.model.trim() : '' };
   }
   return out;
 }
@@ -192,12 +166,9 @@ export function activeCoach(settings) {
   const cfg = settings?.providers?.[provider] ?? {};
   const key = String(cfg.key ?? '').trim();
   const model = String(cfg.model ?? '').trim() || meta.defaultModel;
-  const baseUrl = provider === 'custom' ? cleanBaseUrl(cfg.baseUrl || meta.defaultBaseUrl) : '';
-  const configured = provider === 'custom' ? Boolean(baseUrl && model) : Boolean(key);
   const tail = model ? model.split('/').filter(Boolean).pop() : '';
   const shortModel = meta.presets.find((p) => p.id === model)?.label ?? (tail || meta.short);
-  const host = provider === 'custom' ? (baseUrlHost(baseUrl) || meta.host) : meta.host;
-  return { provider, meta, key, model, baseUrl, configured, shortModel, host };
+  return { provider, meta, key, model, configured: Boolean(key), shortModel, host: meta.host };
 }
 
 function apiError(name, status, body) {
@@ -229,13 +200,13 @@ function combineSignals(external, timeoutMs) {
   return controller.signal;
 }
 
-async function fetchChecked(url, options, name, hint = '') {
+async function fetchChecked(url, options, name) {
   let response;
   try {
     response = await fetch(url, options);
   } catch (error) {
     if (error?.name === 'AbortError') throw error;
-    throw new Error(`Could not reach ${name} (${error.message})${hint}`);
+    throw new Error(`Could not reach ${name} (${error.message})`);
   }
   if (!response.ok) throw new Error(apiError(name, response.status, await response.text()));
   return response;
@@ -377,13 +348,10 @@ async function askGemini({ key, model, system, messages, signal }, onText) {
 }
 
 async function askOpenAICompatible({ providerName, url, key, model, system, messages, tokenField, maxTokens, extraBody = {}, extraHeaders = {}, signal }, onText) {
-  const headers = { 'content-type': 'application/json', ...extraHeaders };
-  if (key) headers.authorization = `Bearer ${key}`;
-  const hint = providerName === 'Local / Custom' ? ' — check Base URL, CSP, and CORS headers' : '';
   const response = await fetchChecked(url, {
     method: 'POST',
     signal,
-    headers,
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${key}`, ...extraHeaders },
     body: JSON.stringify({
       model,
       stream: true,
@@ -394,7 +362,7 @@ async function askOpenAICompatible({ providerName, url, key, model, system, mess
         ...messages.map((m) => ({ role: m.role, content: m.content })),
       ],
     }),
-  }, providerName, hint);
+  }, providerName);
 
   const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
   if (contentType.includes('application/json') && !contentType.includes('text/event-stream')) {
@@ -434,7 +402,7 @@ async function askOpenAICompatible({ providerName, url, key, model, system, mess
   return text.trim();
 }
 
-export async function askLLM({ provider, key, model, baseUrl, system, messages, signal: externalSignal }, onText) {
+export async function askLLM({ provider, key, model, system, messages, signal: externalSignal }, onText) {
   const signal = combineSignals(externalSignal, REQUEST_TIMEOUT_MS);
   switch (provider) {
     case 'anthropic':
@@ -463,24 +431,12 @@ export async function askLLM({ provider, key, model, baseUrl, system, messages, 
         extraHeaders: { 'X-Title': 'poker' },
         signal,
       }, onText);
-    case 'custom': {
-      const clean = cleanBaseUrl(baseUrl);
-      if (!clean) throw new Error('Custom endpoint needs a valid https:// or http://localhost Base URL');
-      if (!model) throw new Error('Custom endpoint needs a model ID');
-      return askOpenAICompatible({
-        providerName: 'Local / Custom',
-        url: `${clean}/chat/completions`,
-        key, model, system, messages,
-        tokenField: 'max_tokens', maxTokens: 1024,
-        signal,
-      }, onText);
-    }
     default:
       throw new Error(`unsupported provider '${provider}'`);
   }
 }
 
-export async function fetchModels({ provider, key, baseUrl, signal: externalSignal }) {
+export async function fetchModels({ provider, key, signal: externalSignal }) {
   const signal = combineSignals(externalSignal, MODELS_TIMEOUT_MS);
   const trimmedKey = String(key ?? '').trim();
   const requireKey = (label) => { if (!trimmedKey) throw new Error(`Enter a ${label} API key first.`); };
@@ -556,24 +512,6 @@ export async function fetchModels({ provider, key, baseUrl, signal: externalSign
     return (Array.isArray(data?.data) ? data.data : [])
       .filter((m) => m && typeof m.id === 'string' && m.id)
       .map((m) => ({ id: m.id, label: typeof m.name === 'string' && m.name ? m.name : m.id }))
-      .sort((a, b) => a.id.localeCompare(b.id));
-  }
-
-  if (provider === 'custom') {
-    const clean = cleanBaseUrl(baseUrl);
-    if (!clean) throw new Error('Enter a valid http://localhost or https:// Base URL first.');
-    const headers = trimmedKey ? { authorization: `Bearer ${trimmedKey}` } : {};
-    const res = await fetchChecked(`${clean}/models`, { signal, headers }, 'Local / Custom endpoint', ' — check URL, CSP, and CORS');
-    const data = await parseJson(res, 'Local / Custom endpoint');
-    const list = Array.isArray(data?.data) ? data.data : Array.isArray(data?.models) ? data.models : [];
-    return list
-      .map((m) => {
-        if (typeof m === 'string') return { id: m.trim(), label: m.trim() };
-        if (!m || typeof m !== 'object') return { id: '', label: '' };
-        const id = String(m.id ?? m.name ?? '').trim();
-        return { id, label: String(m.name || m.id || '').trim() || id };
-      })
-      .filter((m) => m.id)
       .sort((a, b) => a.id.localeCompare(b.id));
   }
 

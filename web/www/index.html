@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0D0F0E">
   <meta name="color-scheme" content="dark">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://generativelanguage.googleapis.com https://api.anthropic.com https://api.openai.com https://openrouter.ai http://localhost:* http://127.0.0.1:*; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://generativelanguage.googleapis.com https://api.anthropic.com https://api.openai.com https://openrouter.ai; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
   <meta name="description" content="A heads-up No-Limit Hold'em exploitative trainer: Bayesian range inference, in-place EV spectrum, 2D archetype compass, and Socratic coaching.">
   <title>poker · exploitative trainer</title>
   <link rel="manifest" href="manifest.webmanifest">
@@ -193,58 +193,112 @@
 </dialog>
 
 <!-- SETTINGS DIALOG -->
-<dialog id="dlg-settings" class="dialog dialog-wide" aria-labelledby="settings-title" closedby="any">
-  <form method="dialog" id="settings-form">
-    <h2 id="settings-title">Settings</h2>
-    <fieldset>
-      <legend>Instrument</legend>
-      <label class="check"><input type="checkbox" name="fourColour"><span>Four-colour deck <small>cobalt diamonds, pine clubs</small></span></label>
-      <label class="check"><input type="checkbox" name="fast"><span>Fast opponent <small>skip natural thinking pause</small></span></label>
-    </fieldset>
-    <fieldset>
-      <legend>AI Coach (BYOK)</legend>
-      <p class="dialog-note" id="llm-privacy-note">Choose any provider and model. Keys stay in this tab's session storage by default and are sent only to the provider you select.</p>
-      <div class="provider-tabs" id="llm-providers" role="tablist" aria-label="AI provider"></div>
-      <div class="field" id="llm-baseurl-wrap" hidden>
-        <label for="llm-baseurl">Base URL <small>(OpenAI-compatible: Ollama, LM Studio, or self-hosted endpoint)</small></label>
-        <input type="url" name="baseUrl" id="llm-baseurl" placeholder="http://localhost:11434/v1" autocomplete="off" spellcheck="false">
-      </div>
-      <div class="field">
-        <label for="llm-key" id="llm-key-label">API key</label>
-        <div class="input-with-actions">
-          <input type="password" name="apiKey" id="llm-key" placeholder="AIza…" autocomplete="off" spellcheck="false">
-          <button type="button" class="btn btn-sm" id="llm-key-toggle" aria-pressed="false">Show</button>
-          <button type="button" class="btn btn-sm" id="llm-key-clear" hidden>Clear</button>
+<dialog id="dlg-settings" class="dialog dialog-settings" aria-labelledby="settings-title" closedby="any">
+  <form method="dialog" id="settings-form" class="settings-form">
+    <div class="settings-header">
+      <h2 id="settings-title">Settings</h2>
+      <button type="button" class="dialog-close" data-close aria-label="Close settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+
+    <div class="settings-body">
+      <section class="settings-section">
+        <div class="settings-section-head">
+          <span class="eyebrow">AI Coach · BYOK</span>
+          <span class="scope-pill" id="llm-scope-badge">Session-only</span>
         </div>
-      </div>
-      <div class="key-persist-row">
-        <label class="check"><input type="checkbox" name="rememberKey"><span>Remember keys in this browser <small>saved in local storage across restarts; leave off on a shared device</small></span></label>
-        <button type="button" class="btn btn-sm" id="llm-clear-all" hidden>Clear all keys</button>
-      </div>
-      <div class="field">
-        <div class="mod-head" style="margin:0">
-          <label for="llm-model">Model</label>
-          <button type="button" class="btn btn-sm" id="llm-test">Verify key &amp; fetch models</button>
+
+        <div class="provider-rail" id="llm-providers" role="tablist" aria-label="AI provider"></div>
+
+        <div class="settings-group">
+          <div class="field-head">
+            <label for="llm-key" id="llm-key-label">Google Gemini API key</label>
+            <span class="host-pill" id="llm-host-pill">generativelanguage.googleapis.com</span>
+          </div>
+          <div class="key-row">
+            <div class="key-input-shell">
+              <input type="password" name="apiKey" id="llm-key" placeholder="AIza…" autocomplete="off" spellcheck="false">
+              <button type="button" class="eye-btn" id="llm-key-toggle" aria-label="Show API key" aria-pressed="false" title="Show API key">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
+            <button type="button" class="btn btn-verify" id="llm-test">Verify</button>
+          </div>
         </div>
-        <div class="preset-chips" id="llm-presets"></div>
-        <input type="text" name="model" id="llm-model" list="llm-model-list" placeholder="gemini-2.5-flash" autocomplete="off" spellcheck="false">
-        <datalist id="llm-model-list"></datalist>
-        <select id="llm-fetched-select" aria-label="Models loaded from provider" hidden></select>
-        <div class="llm-status" id="llm-status" role="status" aria-live="polite" hidden></div>
-      </div>
-    </fieldset>
-    <fieldset>
-      <legend>Local hand archive</legend>
-      <p class="dialog-note" id="data-note"></p>
-      <div class="field-row">
-        <button type="button" class="btn" id="export">Export .jsonl</button>
-        <button type="button" class="btn" id="import">Import…</button>
-        <button type="button" class="btn btn-danger" id="clear">Delete all</button>
-        <input type="file" id="import-file" accept=".jsonl,.json,.txt" hidden>
-      </div>
-    </fieldset>
-    <div class="dialog-actions">
-      <button type="button" class="btn" data-close>Cancel</button>
+
+        <div class="settings-group">
+          <div class="field-head">
+            <label for="llm-model">Model</label>
+            <button type="button" class="text-action brass" id="llm-fetch-link">↻ Fetch live models</button>
+          </div>
+          <div class="model-cards" id="llm-presets"></div>
+          <input type="text" name="model" id="llm-model" class="model-input mono" list="llm-model-list" placeholder="Custom model ID" autocomplete="off" spellcheck="false">
+          <datalist id="llm-model-list"></datalist>
+          <select id="llm-fetched-select" class="model-select" aria-label="Models loaded from provider" hidden></select>
+          <div class="llm-status" id="llm-status" role="status" aria-live="polite" hidden></div>
+        </div>
+
+        <div class="persist-row">
+          <label class="toggle-row">
+            <span class="toggle">
+              <input type="checkbox" name="rememberKey" id="llm-remember">
+              <span class="toggle-track" aria-hidden="true"></span>
+            </span>
+            <span class="toggle-copy">
+              <b>Remember keys in this browser</b>
+              <small>Leave off on shared devices · keys never leave your browser</small>
+            </span>
+          </label>
+          <div class="clear-links">
+            <button type="button" class="text-action danger" id="llm-key-clear" hidden>Clear key</button>
+            <button type="button" class="text-action danger" id="llm-clear-all" hidden>Clear all</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="settings-section">
+        <span class="eyebrow">Table Preferences</span>
+        <div class="pref-grid">
+          <label class="pref-card">
+            <span class="toggle-copy">
+              <b>Four-colour deck</b>
+              <small>Cobalt diamonds, pine clubs</small>
+            </span>
+            <span class="toggle">
+              <input type="checkbox" name="fourColour">
+              <span class="toggle-track" aria-hidden="true"></span>
+            </span>
+          </label>
+          <label class="pref-card">
+            <span class="toggle-copy">
+              <b>Fast opponent</b>
+              <small>Skip thinking pause</small>
+            </span>
+            <span class="toggle">
+              <input type="checkbox" name="fast">
+              <span class="toggle-track" aria-hidden="true"></span>
+            </span>
+          </label>
+        </div>
+      </section>
+
+      <section class="settings-section">
+        <span class="eyebrow">Local Hand Archive</span>
+        <div class="archive-bar">
+          <span class="mono dim" id="data-note"></span>
+          <div class="archive-actions">
+            <button type="button" class="text-action" id="export">Export .jsonl</button>
+            <button type="button" class="text-action" id="import">Import…</button>
+            <button type="button" class="text-action danger" id="clear">Delete all</button>
+            <input type="file" id="import-file" accept=".jsonl,.json,.txt" hidden>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="settings-footer">
+      <button type="button" class="btn btn-ghost" data-close>Cancel</button>
       <button type="submit" value="save" class="btn btn-primary">Save settings</button>
     </div>
   </form>

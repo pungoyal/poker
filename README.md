@@ -73,10 +73,9 @@ device unless you enable the optional AI coach.
 - **Leaks and drills.** Finished hands are kept in the browser. The menu shows
   your costliest recurring mistakes across sessions and replays them as
   practice spots.
-- **A BYOK AI coach.** Connect Google Gemini, Anthropic Claude, OpenAI,
-  OpenRouter, or a local OpenAI-compatible server (Ollama, LM Studio) with your
-  own key to explain mistakes and answer questions strictly from the engine's
-  numbers.
+- **A BYOK AI coach.** Connect Google Gemini, Anthropic Claude, OpenAI, or
+  OpenRouter with your own key to explain mistakes and answer questions strictly
+  from the engine's numbers.
 - **Correct and reproducible.** A deterministic rules engine, a fast
   evaluator and seeded deals: the same seed deals the same session, and a
   saved session is verified hand by hand when it is resumed.
@@ -140,14 +139,12 @@ mistakes have cost so far (per 100 hands, which is far steadier than your
 result). The session panel breaks the cost down by street and by kind of
 mistake, and scores the coach's questions by skill.
 
-In Settings, connect Google Gemini, Anthropic Claude, OpenAI, OpenRouter, or a
-local OpenAI-compatible server (`localhost`) with your own key and model (with
-live key verification and model discovery; self-hosted Docker builds can allow
-remote HTTPS endpoints in `web/nginx.conf`). The model receives only the
-engine's exact facts, streams replies into the coach panel, and bills your key
-directly. Keys stay in `sessionStorage` by default (with an opt-in checkbox for
-`localStorage`, per provider); hand data never leaves your device unless you
-enable an AI coach.
+In Settings, connect Google Gemini, Anthropic Claude, OpenAI, or OpenRouter with
+your own key and model (with live key verification and model discovery). The
+model receives only the engine's exact facts, streams replies into the coach
+panel, and bills your key directly. Keys stay in `sessionStorage` by default
+(with an opt-in switch for `localStorage`, per provider); hand data never leaves
+your device unless you enable an AI coach.
 
 The coach measures in pots, not big blinds. After the flop sizes are shares
 of the pot; before it, multiples of the bet faced (2.5x, 3x). Each option is

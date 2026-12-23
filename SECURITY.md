@@ -26,10 +26,9 @@ The AI coach is optional. Keys are stored per provider in `sessionStorage`
 browser" (`localStorage`). Requests go straight from your browser to the
 provider you select; there is no server in between. CSP `connect-src` restricts
 outbound connections to `generativelanguage.googleapis.com`,
-`api.anthropic.com`, `api.openai.com`, `openrouter.ai`, and `localhost` /
-`127.0.0.1` (extend `web/nginx.conf` for custom HTTPS endpoints when
-self-hosting). Use revocable keys and leave "Remember keys" off on shared
-devices. Keys are never written to hand histories or exports.
+`api.anthropic.com`, `api.openai.com`, and `openrouter.ai`. Use revocable keys
+and leave "Remember keys" off on shared devices. Keys are never written to hand
+histories or exports.
 
 Fonts load from Google Fonts (`fonts.googleapis.com` / `fonts.gstatic.com`).
 The hosted `poker.vaari.dev` build adds SRI-pinned cookieless Umami analytics

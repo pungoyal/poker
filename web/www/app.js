@@ -338,7 +338,9 @@ function drawTopTelemetry(view) {
       `<span class="hide-xs">vs. <b class="${view.opponent.hidden ? 't-brass' : ''}">${esc(opp)}</b></span>` +
       `<span class="sep">·</span><span class="${resCls}">Session <b>${bb(s.result, true)}</b></span>`;
     if (s.reviewed > 0) {
-      html += `<span class="sep hide-m">·</span><span class="hide-m t-cost">Mistake Cost <b>−${bb(s.given_up)}</b></span>`;
+      const costCls = s.given_up > 0 ? 't-cost' : 't-pos';
+      const costVal = s.given_up > 0 ? `−${bb(s.given_up)}` : bb(0);
+      html += `<span class="sep hide-m">·</span><span class="hide-m ${costCls}">Mistake Cost <b>${costVal}</b></span>`;
     }
   }
   put('bar-stats', html);
@@ -433,7 +435,7 @@ function drawStage(view) {
         <div class="table-felt">
           <div class="villain-zone">
             <div class="seat-pill ${turn === 'bot' ? 'is-turn' : ''}">
-              <span class="seat-avatar" aria-hidden="true">${view.opponent.hidden ? '?' : oppName[0]}</span>
+              <span class="seat-avatar" aria-hidden="true">${view.opponent.hidden ? '?' : esc(oppName[0] ?? '?')}</span>
               <b>${esc(oppName)}</b>
               ${posBadge(t.bot.button)}
               <span class="seat-stack">${t.bot.stack === 0 && !o ? 'ALL-IN' : chips(t.bot.stack)}</span>
@@ -637,8 +639,8 @@ function claudeStripHTML(view, review) {
     <div class="claude-ask-row">
       <button type="button" class="quick-chip" data-quick="Why is the best play better than the next closest option here?">Why best?</button>
       <button type="button" class="quick-chip" data-quick="How would this decision change against a Maniac or Calling Station?">Vs. other styles?</button>
-      <form class="ask-form" id="ask" autocomplete="off">
-        <input id="ask-input" type="text" name="question" placeholder="${esc(placeholder)}" aria-label="Ask Claude">
+      <form class="ask-form" autocomplete="off">
+        <input type="text" name="question" placeholder="${esc(placeholder)}" aria-label="Ask Claude">
         <button type="submit" class="ask-send" aria-label="Send">→</button>
       </form>
     </div>
@@ -684,6 +686,7 @@ function coachLogHTML(view) {
 }
 
 function evBarsHTML(rows, grade = 'good') {
+  if (!rows?.length) return '';
   const order = (row) => {
     if (row.action_key === 'fold') return 0;
     if (row.action_key === 'check' || row.action_key === 'call') return 1;
@@ -948,8 +951,11 @@ function evInspectorHTML(view) {
       ${evBarsHTML(lastReview.rows, lastReview.grade)}
       <p class="range-note">${esc(lastReview.points?.[0] ?? lastReview.note ?? '')}</p>`;
   }
+  if (S.showNumbers) {
+    return `<div class="status-banner"><span>EV spectrum will populate on your next decision.</span></div>`;
+  }
   return `<div class="matrix-lock-cta">
-      <span>Live EV is hidden in Teach mode until you act.</span>
+      <span>Live EV is hidden until you act.</span>
       <button type="button" class="btn btn-sm" data-do="peek">Peek EV <kbd>N</kbd></button>
     </div>`;
 }
@@ -1061,8 +1067,7 @@ function drawInspector(view) {
   else if (tab === 'flow') body = funnelBodyHTML(view);
   else body = coachLogHTML(view);
 
-  put('mod-inspector', tabs + body);
-  if (tab === 'log') {
+  if (put('mod-inspector', tabs + body) && tab === 'log') {
     const sc = $('feed-scroll');
     if (sc) sc.scrollTop = sc.scrollHeight;
   }
@@ -1385,7 +1390,7 @@ function drawOpponents(view) {
         ${rep.guess ? `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <span class="badge">Your Read: ${esc(cap(rep.guess))}</span>
           <span class="dim">→</span>
-          <span class="badge ${rep.right ? 'badge-sage' : 'badge-brass'}">${rep.right ? '✓ Exact Match' : `Actual: ${cap(rep.name)}`}</span>
+          <span class="badge ${rep.right ? 'badge-sage' : 'badge-brass'}">${rep.right ? '✓ Exact Match' : `Actual: ${esc(cap(rep.name))}`}</span>
         </div>` : ''}
         <div class="note-box" style="font-style:normal">
           <div class="eyebrow brass" style="margin-bottom:4px">How to beat ${esc(rep.name)}</div>
@@ -1411,10 +1416,10 @@ function drawOpponents(view) {
     banner = `<section class="reveal-hero">
       <div class="reveal-left">
         <span class="eyebrow brass">${o.hidden ? 'Active Investigation' : 'Active Sparring Partner'} · Hand ${view.hand_no}</span>
-        <h2>${o.hidden ? 'Mystery Opponent Still Hidden' : `Sparring vs. ${cap(o.label)}`}</h2>
+        <h2>${o.hidden ? 'Mystery Opponent Still Hidden' : `Sparring vs. ${esc(cap(o.label))}`}</h2>
         <p class="dim" style="margin:0">${o.hidden
-          ? (o.seen?.read ? `Observed lines currently look ${o.seen.read}. Lock your read on the compass, then end the session whenever you are ready for the reveal.` : `Play at least 12 hands (${o.seen?.hands ?? 0} so far) to build a reliable statistical sample.`)
-          : `${o.blurb ?? ''} ${o.counter ?? ''}`}</p>
+          ? (o.seen?.read ? `Observed lines currently look ${esc(o.seen.read)}. Lock your read on the compass, then end the session whenever you are ready for the reveal.` : `Play at least 12 hands (${o.seen?.hands ?? 0} so far) to build a reliable statistical sample.`)
+          : `${esc(o.blurb ?? '')} ${esc(o.counter ?? '')}`}</p>
         <div class="page-actions">
           <button type="button" class="btn btn-primary" data-nav="table">Return to Table →</button>
           ${view.kind === 'play' && view.phase !== 'over' ? '<button type="button" class="btn" data-do="end">End Session &amp; Reveal</button>' : ''}
@@ -1752,14 +1757,15 @@ function explain(kind, text = '', review = undefined) {
     if (kind === 'summary') S.summaryId = chat.id;
     const onText = (soFar) => {
       S.streams.set(chat.id, soFar);
-      const target = document.querySelector(`[data-stream-id="${chat.id}"]`);
-      if (target) {
+      const targets = document.querySelectorAll(`[data-stream-id="${chat.id}"]`);
+      if (targets.length) {
         const sc = $('feed-scroll');
         const pinned = sc ? (sc.scrollHeight - sc.scrollTop - sc.clientHeight < 60) : false;
-        target.textContent = soFar;
+        for (const el of targets) el.textContent = soFar;
         if (pinned && sc) sc.scrollTop = sc.scrollHeight;
-      } else if (S.view && document.activeElement?.id !== 'ask-input') {
+      } else if (S.view && !document.activeElement?.matches('.ask-form input')) {
         drawSpectrum(S.view);
+        drawInspector(S.view);
       }
       const slot = $('report-coach');
       if (kind === 'summary' && slot) {
@@ -1881,9 +1887,9 @@ document.addEventListener('change', (event) => {
 });
 
 document.addEventListener('submit', (event) => {
-  if (event.target.id !== 'ask') return;
+  if (!event.target.matches('.ask-form')) return;
   event.preventDefault();
-  const input = $('ask-input');
+  const input = event.target.elements.question;
   const text = input?.value.trim().replace(/^\//, '').trim();
   if (!text) return;
   if (!S.settings.apiKey) return openSettings();
@@ -2029,19 +2035,27 @@ document.addEventListener('keydown', (event) => {
     case 'd':
       if (view.phase === 'hero' && view.last_review_id != null) {
         S.spectrumTab = S.spectrumTab === 'autopsy' ? 'auto' : 'autopsy';
+        setLens('decide');
         drawSpectrum(view);
       } else {
         S.inspectorTab = S.inspectorTab === 'log' ? 'range' : 'log';
+        setLens(S.inspectorTab === 'log' ? 'range' : 'decide');
         drawInspector(view);
       }
       break;
     case '/': case 't':
       if (view.mode === 'off') break;
-      if (!$('ask-input')) {
-        S.inspectorTab = 'log';
-        drawInspector(view);
+      {
+        const visibleAsk = [...document.querySelectorAll('.ask-form input')].find((el) => el.offsetParent !== null);
+        if (visibleAsk) {
+          visibleAsk.focus();
+        } else {
+          S.inspectorTab = 'log';
+          setLens('range');
+          drawInspector(view);
+          document.querySelector('#mod-inspector .ask-form input')?.focus();
+        }
       }
-      $('ask-input')?.focus();
       break;
     case '?': case 'h': doIt('help'); break;
     default: return;

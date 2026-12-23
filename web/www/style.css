@@ -81,6 +81,7 @@ kbd {
 .brass { color: var(--brass-hi); }
 
 button:focus-visible, select:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; }
+input[type="range"]:focus-visible { outline: 2px solid var(--brass); outline-offset: 4px; }
 
 /* ---- App Shell & Top Bar ------------------------------------------------- */
 
@@ -820,7 +821,7 @@ input[type="range"]::-webkit-slider-thumb {
 
 .insp-tabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 2px;
   padding: 3px;
   border-radius: 8px;
@@ -828,9 +829,9 @@ input[type="range"]::-webkit-slider-thumb {
   border: 1px solid var(--line);
 }
 .insp-tabs button {
-  background: none; border: 0; padding: 7px 4px; border-radius: 5px;
-  font: 500 11.5px/1 var(--mono); color: var(--ink-2);
-  white-space: nowrap;
+  background: none; border: 0; padding: 7px 3px; border-radius: 5px;
+  font: 500 11px/1 var(--mono); color: var(--ink-2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   transition: background 0.14s, color 0.14s;
 }
 .insp-tabs button:hover { color: var(--ink); }
@@ -924,6 +925,16 @@ input[type="range"]::-webkit-slider-thumb {
   padding-top: 10px;
   border-top: 1px solid var(--line);
   font: 400 12.5px/1.45 var(--sans);
+  color: var(--ink-2);
+}
+
+.note-box {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-left: 2.5px solid var(--brass);
+  border-radius: var(--r-md);
+  padding: 10px 12px;
+  font: italic 12.5px/1.45 var(--serif);
   color: var(--ink-2);
 }
 

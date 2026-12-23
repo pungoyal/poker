@@ -212,12 +212,14 @@ input[type="range"]:focus-visible { outline: 2px solid var(--brass); outline-off
 .view-table {
   width: 100%;
   max-width: 1440px;
+  min-height: calc(100dvh - 52px);
   margin: 0 auto;
   padding: 16px 24px 24px;
   display: grid;
   grid-template-columns: minmax(0, 1.82fr) minmax(350px, 1fr);
   gap: 16px;
   align-items: start;
+  align-content: center;
 }
 
 .studio-main {
@@ -1385,6 +1387,73 @@ dialog.dialog-settings {
   .persist-row { flex-direction: column; align-items: flex-start; }
 }
 
+/* ---- PROPORTIONAL LARGE-SCREEN STUDIO SCALING (2K / 4K / ULTRAWIDE) ------ */
+
+@media (min-width: 1680px) {
+  .topbar-inner, .view-table { max-width: min(1780px, 94vw); }
+  .view-page { max-width: min(1600px, 92vw); }
+  .view-table {
+    grid-template-columns: minmax(0, 1.82fr) minmax(420px, 1fr);
+    gap: 20px;
+    padding: 20px 28px 28px;
+  }
+  .studio-main, .studio-rail { gap: 15px; }
+  .panel { padding: 16px; }
+  .table-felt { min-height: clamp(410px, 44dvh, 520px); padding: 22px 32px 24px; }
+  .cards-row { gap: 11px; }
+  .card { width: 74px; height: 104px; padding: 6px 7px; border-radius: 8px; }
+  .card-corner { width: 17px; }
+  .card-corner b { font-size: 17px; }
+  .card-corner s { font-size: 13px; }
+  .card-pip { font-size: 28px; }
+  .card.hero-card { width: 72px; height: 100px; }
+  .card.bot-card { width: 44px; height: 60px; }
+  .pot-pill { font-size: 14px; padding: 6px 18px; }
+  .compass-wrap { height: clamp(160px, 17dvh, 200px); }
+  .matrix { width: min(100%, 450px); }
+  .cell { font-size: 11px; }
+}
+
+@media (min-width: 2200px) {
+  html, body { font-size: 15.5px; }
+  .topbar { height: 58px; }
+  .topbar-inner, .view-table { max-width: min(2160px, 90vw); }
+  .view-page { max-width: min(1860px, 90vw); }
+  .view-table {
+    min-height: calc(100dvh - 58px);
+    grid-template-columns: minmax(0, 1.82fr) minmax(510px, 1fr);
+    gap: 24px;
+    padding: 24px 32px 32px;
+  }
+  .studio-main, .studio-rail { gap: 18px; }
+  .panel { padding: 18px 20px; }
+  .table-felt { min-height: clamp(490px, 46dvh, 620px); padding: 28px 40px 30px; }
+  .cards-row { gap: 14px; }
+  .card { width: 86px; height: 120px; padding: 7px 8px; border-radius: 9px; }
+  .card-corner { width: 20px; }
+  .card-corner b { font-size: 20px; }
+  .card-corner s { font-size: 15px; }
+  .card-pip { font-size: 34px; }
+  .card.hero-card { width: 84px; height: 116px; }
+  .card.bot-card { width: 50px; height: 68px; }
+  .seat-pill, .hero-info-card { font-size: 14.5px; }
+  .seat-stack { font-size: 14px; }
+  .pot-pill { font-size: 15px; padding: 7px 20px; }
+  .socratic-q { font-size: 21px; }
+  .socratic-btn { font-size: 13.5px; padding: 9px 15px; }
+  .sizing-card { padding: 13px 15px; }
+  .sizing-card-top { font-size: 13.5px; }
+  .sizing-card-sub { font-size: 13px; }
+  .act-btn { font-size: 14.5px; padding: 11px 20px; }
+  .compass-wrap { height: clamp(190px, 18dvh, 240px); }
+  .stat-chip span { font-size: 11px; }
+  .stat-chip b { font-size: 15px; }
+  .insp-tabs button { font-size: 12.5px; padding: 9px 4px; }
+  .matrix { width: min(100%, 540px); }
+  .cell { font-size: 12.5px; }
+  .range-legend { font-size: 13.5px; }
+}
+
 /* ---- MOBILE POCKET INSTRUMENT (< 1024px) --------------------------------- */
 
 @media (max-width: 1023px) {
@@ -1400,6 +1469,8 @@ dialog.dialog-settings {
   .toast { bottom: 74px; }
 
   .view-table {
+    min-height: 0;
+    align-content: start;
     grid-template-columns: 1fr;
     padding: 10px 10px 80px;
     gap: 10px;

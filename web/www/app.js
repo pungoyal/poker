@@ -55,9 +55,10 @@ const STREETS = ['Preflop', 'Flop', 'Turn', 'River'];
 
 // ---- state ----------------------------------------------------------------
 
+const safeStorage = (name) => { try { return globalThis[name]; } catch { return null; } };
 const KEY_STORAGE = {
-  local: localStorage,
-  session: sessionStorage,
+  local: safeStorage('localStorage'),
+  session: safeStorage('sessionStorage'),
   settingsSlot: STORE.settings,
   keysSlot: STORE.apiKeys,
   legacyKeySlot: STORE.apiKey,
@@ -161,9 +162,7 @@ let engineReady;
 let crashes = 0;
 
 function startEngine() {
-  abortCoachStream();
-  S.coachLabels.clear();
-  S.streams.clear();
+  resetCoachState();
   worker?.terminate();
   for (const resolve of waiting.values()) resolve({ error: 'the engine was restarted', dropped: true });
   waiting.clear();
@@ -1563,9 +1562,7 @@ function randomSeed() {
 
 async function newSession({ opponent = 'mystery', custom = null, mode = (S.view?.kind === 'play' ? S.view.mode : 'teach'), stack = 100, seed = '' } = {}) {
   const chosen = String(seed).trim() || randomSeed();
-  abortCoachStream();
-  S.coachLabels.clear();
-  S.summaryId = null;
+  resetCoachState();
   S.reportOpened = false;
   setPage('table');
   const cmd = { cmd: 'new', seed: chosen, sid: `${chosen}-${Date.now().toString(36)}`, opponent, mode, stack: Number(stack) };
@@ -1697,6 +1694,7 @@ async function startDrill(filterKey = null, singleSpot = null) {
   const all = lifetime(filterKey);
   const chosen = singleSpot ? [singleSpot] : all.spots;
   if (!chosen.length) return toast('Finish a few coached hands first to build drill spots.');
+  resetCoachState();
   S.reportOpened = false;
   toast('Loading drill spots…');
   setPage('table');
@@ -1704,6 +1702,7 @@ async function startDrill(filterKey = null, singleSpot = null) {
 }
 
 async function resume() {
+  resetCoachState();
   S.reportOpened = false;
   const save = load(STORE.save, null);
   if (save) {
@@ -1755,11 +1754,21 @@ function updateClearAllVisibility() {
   $('llm-clear-all').hidden = !anyStored;
 }
 
+function getCachedModels(providerId, cfg) {
+  const cached = fetchedModels.get(providerId);
+  if (!cached) return [];
+  const key = String(cfg?.key ?? '').trim();
+  const baseUrl = providerId === 'custom' ? String(cfg?.baseUrl ?? '').trim() : '';
+  return cached.key === key && cached.baseUrl === baseUrl ? cached.models : [];
+}
+
 function updateModelSelectionState(providerId, currentModel) {
   const meta = PROVIDERS[providerId];
   const effective = currentModel || meta.defaultModel;
   for (const chip of $('llm-presets').querySelectorAll('[data-preset-model]')) {
-    chip.classList.toggle('is-active', chip.dataset.presetModel === effective);
+    const active = chip.dataset.presetModel === effective;
+    chip.classList.toggle('is-active', active);
+    chip.setAttribute('aria-pressed', String(active));
   }
   const select = $('llm-fetched-select');
   if (!select.hidden) {
@@ -1770,7 +1779,8 @@ function updateModelSelectionState(providerId, currentModel) {
 
 function renderModelOptions(providerId, currentModel) {
   const meta = PROVIDERS[providerId];
-  const live = fetchedModels.get(providerId) ?? [];
+  const cfg = settingsDraft?.providers?.[providerId];
+  const live = getCachedModels(providerId, cfg);
   const effective = currentModel || meta.defaultModel;
   const seen = new Set();
   const options = [];
@@ -1780,9 +1790,11 @@ function renderModelOptions(providerId, currentModel) {
     options.push(item);
   }
 
-  $('llm-presets').innerHTML = meta.presets.map((p) =>
-    `<button type="button" class="preset-chip ${effective === p.id ? 'is-active' : ''}" data-preset-model="${esc(p.id)}">` +
-    `${esc(p.label)}${p.note ? ` <small>${esc(p.note)}</small>` : ''}</button>`).join('');
+  $('llm-presets').innerHTML = meta.presets.map((p) => {
+    const active = effective === p.id;
+    return `<button type="button" class="preset-chip ${active ? 'is-active' : ''}" aria-pressed="${active}" data-preset-model="${esc(p.id)}">` +
+      `${esc(p.label)}${p.note ? ` <small>${esc(p.note)}</small>` : ''}</button>`;
+  }).join('');
   $('llm-presets').hidden = !meta.presets.length;
 
   $('llm-model-list').innerHTML = options.map((m) =>
@@ -1968,6 +1980,7 @@ async function importHands(file) {
 
 let talking = Promise.resolve();
 let streamController = null;
+let sessionEpoch = 0;
 let streamEpoch = 0;
 
 function abortCoachStream() {
@@ -1978,22 +1991,35 @@ function abortCoachStream() {
   }
 }
 
+function resetCoachState() {
+  sessionEpoch++;
+  abortCoachStream();
+  S.coachLabels.clear();
+  S.streams.clear();
+  S.summaryId = null;
+}
+
 function explain(kind, text = '', review = undefined) {
   if (!activeCoach(S.settings).configured) return;
-  const myEpoch = streamEpoch;
+  const mySession = sessionEpoch;
+  const myStream = streamEpoch;
   talking = talking.then(async () => {
-    if (myEpoch !== streamEpoch) return;
+    if (mySession !== sessionEpoch || myStream !== streamEpoch) return;
     const coach = activeCoach(S.settings);
     if (!coach.configured) return;
     const reply = await run({ cmd: 'chat', kind, text, review });
     const chat = reply.chat;
-    if (!chat || myEpoch !== streamEpoch) return;
+    if (!chat || mySession !== sessionEpoch) return;
+    if (myStream !== streamEpoch) {
+      await run({ cmd: 'chat_fail', id: chat.id, error: 'cancelled' }, { quiet: true });
+      return;
+    }
     S.coachLabels.set(chat.id, coach.shortModel);
     if (kind === 'summary') S.summaryId = chat.id;
     const controller = new AbortController();
     streamController = controller;
     const onText = (soFar) => {
-      if (myEpoch !== streamEpoch) return;
+      if (mySession !== sessionEpoch || myStream !== streamEpoch) return;
       S.streams.set(chat.id, soFar);
       const target = document.querySelector(`[data-stream-id="${chat.id}"]`);
       if (target) {
@@ -2020,11 +2046,16 @@ function explain(kind, text = '', review = undefined) {
         ...chat,
       }, onText);
       S.streams.delete(chat.id);
-      if (myEpoch !== streamEpoch) return;
+      if (mySession !== sessionEpoch) return;
+      if (myStream !== streamEpoch) {
+        await run({ cmd: 'chat_fail', id: chat.id, error: 'cancelled' }, { quiet: true });
+        return;
+      }
       await run({ cmd: 'chat_done', id: chat.id, text: full });
     } catch (error) {
       S.streams.delete(chat.id);
-      if (error?.name === 'AbortError' || myEpoch !== streamEpoch) {
+      if (mySession !== sessionEpoch) return;
+      if (error?.name === 'AbortError' || myStream !== streamEpoch) {
         await run({ cmd: 'chat_fail', id: chat.id, error: 'cancelled' }, { quiet: true });
         return;
       }
@@ -2230,13 +2261,15 @@ $('dlg-report').addEventListener('close', (event) => {
   else if (v === 'opponents') setPage('opponents');
 });
 $('llm-providers').addEventListener('keydown', (event) => {
-  if (!settingsDraft || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
+  if (!settingsDraft || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
   event.preventDefault();
   abortModelTest();
   syncDraftFromInputs();
   const idx = PROVIDER_ORDER.indexOf(settingsDraft.provider);
-  const delta = event.key === 'ArrowRight' ? 1 : -1;
-  settingsDraft.provider = PROVIDER_ORDER[(idx + delta + PROVIDER_ORDER.length) % PROVIDER_ORDER.length];
+  const nextIdx = event.key === 'Home' ? 0
+    : event.key === 'End' ? PROVIDER_ORDER.length - 1
+    : (idx + (event.key === 'ArrowRight' ? 1 : -1) + PROVIDER_ORDER.length) % PROVIDER_ORDER.length;
+  settingsDraft.provider = PROVIDER_ORDER[nextIdx];
   renderSettingsProvider({ focusTab: true });
 });
 $('llm-key-toggle').addEventListener('click', () => {
@@ -2249,8 +2282,9 @@ $('llm-key-toggle').addEventListener('click', () => {
 $('llm-key-clear').addEventListener('click', () => {
   if (!settingsDraft) return;
   abortModelTest();
-  abortCoachStream();
   const p = settingsDraft.provider;
+  const hadActiveSavedKey = p === S.settings.provider && Boolean(S.settings.providers[p].key.trim());
+  if (hadActiveSavedKey) abortCoachStream();
   const input = $('llm-key');
   input.value = '';
   $('llm-key-clear').hidden = true;
@@ -2301,8 +2335,12 @@ $('llm-test').addEventListener('click', async () => {
   try {
     const models = await fetchModels({ provider, key: cfg.key, baseUrl: cfg.baseUrl, signal: controller.signal });
     if (seq !== testSeq || !$('dlg-settings').open || settingsDraft?.provider !== provider) return;
-    fetchedModels.set(provider, models);
-    if (!cfg.model && models.length) {
+    fetchedModels.set(provider, {
+      key: cfg.key.trim(),
+      baseUrl: provider === 'custom' ? (cfg.baseUrl ?? '').trim() : '',
+      models,
+    });
+    if (!cfg.model && !PROVIDERS[provider].defaultModel && models.length) {
       cfg.model = models[0].id;
       $('llm-model').value = cfg.model;
     }
@@ -2341,7 +2379,12 @@ $('dlg-settings').addEventListener('close', (event) => {
   const prevCoach = activeCoach(S.settings);
   S.settings = { ...normalized, rememberKey };
   const nextCoach = activeCoach(S.settings);
-  if (prevCoach.provider !== nextCoach.provider || prevCoach.key !== nextCoach.key || prevCoach.model !== nextCoach.model) {
+  if (
+    prevCoach.provider !== nextCoach.provider ||
+    prevCoach.key !== nextCoach.key ||
+    prevCoach.model !== nextCoach.model ||
+    prevCoach.baseUrl !== nextCoach.baseUrl
+  ) {
     abortCoachStream();
   }
   store(STORE.settings, {

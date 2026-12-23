@@ -66,6 +66,18 @@ test('pre-PR-#13 empty apiKey does NOT silently enable rememberKey', () => {
   assert.equal('apiKey' in JSON.parse(local.getItem('poker.settings')), false);
   assert.equal(local.getItem('poker.apiKeys'), null);
   assert.equal(session.getItem('poker.apiKeys'), null);
+
+  // Pre-PR-#13 non-empty apiKey preserves rememberKey = true and moves key to poker.apiKeys.
+  const localLegacy = makeStorage({
+    'poker.settings': JSON.stringify({ fourColour: true, fast: false, apiKey: 'sk-ant-old', model: 'claude-sonnet-4-6' }),
+  });
+  const loadedLegacy = loadStoredSettings({ local: localLegacy, session: makeStorage(), ...SLOTS });
+  assert.equal(loadedLegacy.rememberKey, true);
+  assert.equal(loadedLegacy.provider, 'anthropic');
+  assert.equal(loadedLegacy.providers.anthropic.key, 'sk-ant-old');
+  assert.equal(loadedLegacy.providers.anthropic.model, 'claude-sonnet-4-6');
+  assert.equal('apiKey' in JSON.parse(localLegacy.getItem('poker.settings')), false);
+  assert.deepEqual(JSON.parse(localLegacy.getItem('poker.apiKeys')), { anthropic: 'sk-ant-old' });
 });
 
 test('PR #13 separate poker.apiKey + custom model migrates cleanly without dropping model', () => {
@@ -253,6 +265,7 @@ test('askLLM sets OpenAI/OpenRouter token limits, omits HTTP-Referer, and handle
     const out = await askLLM({ provider: 'openai', key: 'sk-oai', model: 'o4-mini', system: 'S', messages: [] }, () => {});
     assert.equal(out, 'Bet half pot.');
     assert.equal(seen[0].body.max_completion_tokens, 2048);
+    assert.equal(seen[0].body.reasoning_effort, 'low');
     assert.equal(seen[0].body.max_tokens, undefined);
 
     await assert.rejects(
@@ -260,6 +273,7 @@ test('askLLM sets OpenAI/OpenRouter token limits, omits HTTP-Referer, and handle
       /OpenAI declined: Cannot assist/,
     );
     assert.equal(seen[1].body.max_completion_tokens, 1024);
+    assert.equal(seen[1].body.reasoning_effort, undefined);
 
     await assert.rejects(
       askLLM({ provider: 'openrouter', key: 'sk-or', model: 'google/gemini-2.5-flash', system: 'S', messages: [] }, () => {}),
@@ -267,6 +281,57 @@ test('askLLM sets OpenAI/OpenRouter token limits, omits HTTP-Referer, and handle
     );
     assert.equal(seen[2].headers['HTTP-Referer'], undefined);
     assert.equal(seen[2].body.max_tokens, 1024);
+  });
+
+  // Empty reply with finish_reason: length surfaces diagnostic reason; non-string content doesn't crash.
+  await withMockFetch(async () => sseResponse([
+    ': OPENROUTER PROCESSING\r\n',
+    'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\r\n',
+  ]), async () => {
+    await assert.rejects(
+      askLLM({ provider: 'openai', key: 'sk-oai', model: 'o4-mini', system: 'S', messages: [] }, () => {}),
+      /OpenAI stopped without text \(length\)/,
+    );
+  });
+});
+
+test('askLLM handles Custom auth headers, uppercase Application/JSON, CRLF SSE, and trailing data', async () => {
+  const seen = [];
+  await withMockFetch(async (url, opts) => {
+    seen.push({ url, headers: opts.headers });
+    if (seen.length === 1) {
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'Check back.' } }] }), {
+        status: 200,
+        headers: { 'content-type': 'Application/JSON; charset=utf-8' },
+      });
+    }
+    return sseResponse([
+      ': heartbeat\r\n\r\n',
+      'data: {"choices":[{"delta":{"content":"Raise "}}]}\r\n\r\n',
+      'data: {"choices":[{"delta":{"content":"to 3x."}}]}',
+    ]);
+  }, async () => {
+    const jsonReply = await askLLM({
+      provider: 'custom',
+      key: '',
+      baseUrl: 'http://localhost:11434/v1/',
+      model: 'llama3.2',
+      system: 'S',
+      messages: [],
+    }, () => {});
+    assert.equal(jsonReply, 'Check back.');
+    assert.equal(seen[0].headers.authorization, undefined);
+
+    const sseReply = await askLLM({
+      provider: 'custom',
+      key: 'local-secret',
+      baseUrl: 'http://localhost:11434/v1',
+      model: 'llama3.2',
+      system: 'S',
+      messages: [],
+    }, () => {});
+    assert.equal(sseReply, 'Raise to 3x.');
+    assert.equal(seen[1].headers.authorization, 'Bearer local-secret');
   });
 });
 
@@ -291,7 +356,25 @@ test('askLLM honors external AbortSignal cancellation', async () => {
   });
 });
 
-test('fetchModels covers Anthropic, OpenRouter cancellation, and Custom Ollama/malformed responses', async () => {
+test('fetchModels covers Gemini, OpenAI, Anthropic, OpenRouter cancellation, and Custom Ollama/malformed responses', async () => {
+  await withMockFetch(async () => new Response(JSON.stringify({
+    models: [
+      { name: 'models/gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/imagen-3.0', displayName: 'Imagen', supportedGenerationMethods: ['generateContent'] },
+      { name: 'models/text-embedding-004', displayName: 'Embed', supportedGenerationMethods: ['embedContent'] },
+    ],
+  }), { status: 200 }), async () => {
+    const models = await fetchModels({ provider: 'gemini', key: 'AIza' });
+    assert.deepEqual(models, [{ id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' }]);
+  });
+
+  await withMockFetch(async () => new Response(JSON.stringify({
+    data: [{ id: 'gpt-4.1-mini' }, { id: 'whisper-1' }, { id: 'text-embedding-3-small' }],
+  }), { status: 200 }), async () => {
+    const models = await fetchModels({ provider: 'openai', key: 'sk-oai' });
+    assert.deepEqual(models, [{ id: 'gpt-4.1-mini', label: 'gpt-4.1-mini' }]);
+  });
+
   await withMockFetch(async () => new Response(JSON.stringify({
     data: [{ id: 'claude-sonnet-4-6', display_name: 'Claude Sonnet 4.6' }],
   }), { status: 200 }), async () => {

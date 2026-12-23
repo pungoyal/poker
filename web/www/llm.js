@@ -413,7 +413,7 @@ async function askAnthropic({ key, model, system, messages, signal }, onText) {
       stop = event.delta?.stop_reason ?? stop;
       usage = { ...usage, ...event.usage };
     } else if (event.type === 'error') {
-      throw new Error(event.error?.message ?? 'the stream failed');
+      throw new Error(String(event.error?.message ?? 'the stream failed').slice(0, MAX_ERROR_LEN));
     }
   });
   console.debug('llm usage (anthropic)', usage);
@@ -464,7 +464,7 @@ async function askGemini({ key, model, system, messages, signal }, onText) {
 
   let [text, finish, usage] = ['', null, {}];
   await readSSE(response, (event) => {
-    if (event.error?.message) throw new Error(event.error.message);
+    if (event.error?.message) throw new Error(String(event.error.message).slice(0, MAX_ERROR_LEN));
     if (event.usageMetadata) usage = event.usageMetadata;
     const candidate = event.candidates?.[0];
     if (!candidate) return;
@@ -486,13 +486,14 @@ async function askGemini({ key, model, system, messages, signal }, onText) {
   return text.trim();
 }
 
-async function askOpenAICompatible({ providerName, url, key, model, system, messages, tokenField, maxTokens, extraHeaders = {}, signal }, onText) {
+async function askOpenAICompatible({ providerName, url, key, model, system, messages, tokenField, maxTokens, extraBody = {}, extraHeaders = {}, signal }, onText) {
   const headers = { 'content-type': 'application/json', ...extraHeaders };
   if (key) headers.authorization = `Bearer ${key}`;
   const payload = {
     model,
     stream: true,
     [tokenField]: maxTokens,
+    ...extraBody,
     messages: [
       { role: 'system', content: system },
       ...messages.map((m) => ({ role: m.role, content: m.content })),
@@ -513,7 +514,7 @@ async function askOpenAICompatible({ providerName, url, key, model, system, mess
   }
   if (!response.ok) throw new Error(apiError(providerName, response.status, await response.text()));
 
-  const contentType = response.headers.get('content-type') ?? '';
+  const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
   if (contentType.includes('application/json') && !contentType.includes('text/event-stream')) {
     let data;
     try {
@@ -523,20 +524,24 @@ async function askOpenAICompatible({ providerName, url, key, model, system, mess
     }
     if (data?.error?.message) throw new Error(String(data.error.message).slice(0, MAX_ERROR_LEN));
     const choice = data?.choices?.[0];
-    const content = choice?.message?.content ?? '';
+    const content = typeof choice?.message?.content === 'string' ? choice.message.content : '';
+    const finish = choice?.finish_reason ?? null;
     if (!content.trim()) {
       if (choice?.message?.refusal) throw new Error(`${providerName} declined: ${String(choice.message.refusal).slice(0, MAX_ERROR_LEN)}`);
+      if (finish && finish !== 'stop') throw new Error(`${providerName} stopped without text (${finish})`);
       throw new Error(`${providerName} sent an empty reply`);
     }
     onText(content.trim());
     return content.trim();
   }
 
-  let [text, refusal, usage] = ['', '', {}];
+  let [text, refusal, finish, usage] = ['', '', null, {}];
   await readSSE(response, (event) => {
     if (event.error?.message) throw new Error(String(event.error.message).slice(0, MAX_ERROR_LEN));
     if (event.usage) usage = event.usage;
-    const delta = event.choices?.[0]?.delta;
+    const choice = event.choices?.[0];
+    if (choice?.finish_reason) finish = choice.finish_reason;
+    const delta = choice?.delta;
     if (typeof delta?.content === 'string' && delta.content) {
       text += delta.content;
       onText(text);
@@ -548,6 +553,7 @@ async function askOpenAICompatible({ providerName, url, key, model, system, mess
   console.debug(`llm usage (${providerName.toLowerCase()})`, usage);
   if (!text.trim()) {
     if (refusal.trim()) throw new Error(`${providerName} declined: ${refusal.trim().slice(0, MAX_ERROR_LEN)}`);
+    if (finish && finish !== 'stop') throw new Error(`${providerName} stopped without text (${finish})`);
     throw new Error(`${providerName} sent an empty reply`);
   }
   return text.trim();
@@ -565,6 +571,7 @@ export async function askLLM({ provider, key, model, baseUrl, system, messages, 
     case 'openai': {
       const chosen = model || PROVIDERS.openai.defaultModel;
       const isReasoning = /^(o[134]|gpt-5)/i.test(chosen);
+      const supportsEffort = /^(o[34]|gpt-5)/i.test(chosen);
       return askOpenAICompatible({
         providerName: 'OpenAI',
         url: 'https://api.openai.com/v1/chat/completions',
@@ -574,6 +581,7 @@ export async function askLLM({ provider, key, model, baseUrl, system, messages, 
         messages,
         tokenField: 'max_completion_tokens',
         maxTokens: isReasoning ? 2048 : 1024,
+        extraBody: supportsEffort ? { reasoning_effort: 'low' } : {},
         signal,
       }, onText);
     }

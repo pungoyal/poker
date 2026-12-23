@@ -1835,6 +1835,14 @@ function updateProviderTabs() {
   }
 }
 
+function updatePrivacyNote(providerId, baseUrl) {
+  const meta = PROVIDERS[providerId];
+  const host = providerId === 'custom' ? (baseUrlHost(baseUrl) || meta.host) : meta.host;
+  $('llm-privacy-note').textContent = providerId === 'custom'
+    ? `Calls ${host} directly from your browser (OpenAI-compatible). Keys stay in session storage by default.`
+    : `${meta.name} explains spots using the engine's numbers. Keys stay in session storage by default and are sent only to ${host}.`;
+}
+
 function renderSettingsProvider({ focusTab = false } = {}) {
   if (!settingsDraft) return;
   const p = settingsDraft.provider;
@@ -1863,11 +1871,7 @@ function renderSettingsProvider({ focusTab = false } = {}) {
   modelInput.value = cfg.model;
   modelInput.placeholder = meta.defaultModel || 'e.g. llama3.2, qwen2.5, mistral';
 
-  const host = p === 'custom' ? (baseUrlHost(cfg.baseUrl) || meta.host) : meta.host;
-  $('llm-privacy-note').textContent = p === 'custom'
-    ? `Calls ${host} directly from your browser using the OpenAI chat-completions format. Keys stay in this tab's session storage by default and never touch any poker server.`
-    : `${meta.name} explains mistakes and answers follow-ups grounded strictly in the engine's numbers. Keys stay in this tab's session storage by default and are sent only to ${host}.`;
-
+  updatePrivacyNote(p, cfg.baseUrl);
   $('llm-test').textContent = p === 'custom' ? 'Test endpoint & fetch models' : 'Verify key & fetch models';
   renderModelOptions(p, cfg.model);
   updateClearAllVisibility();
@@ -2185,9 +2189,7 @@ document.addEventListener('input', (event) => {
     renderModelOptions('custom', settingsDraft.providers.custom.model);
     updateProviderTabs();
     setLlmStatus('', '');
-    const host = baseUrlHost(event.target.value) || PROVIDERS.custom.host;
-    $('llm-privacy-note').textContent =
-      `Calls ${host} directly from your browser using the OpenAI chat-completions format. Keys stay in this tab's session storage by default and never touch any poker server.`;
+    updatePrivacyNote('custom', event.target.value);
   }
   if (event.target.id === 'llm-model' && settingsDraft) {
     syncDraftFromInputs();

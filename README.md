@@ -73,10 +73,10 @@ device unless you enable the optional AI coach.
 - **Leaks and drills.** Finished hands are kept in the browser. The menu shows
   your costliest recurring mistakes across sessions and replays them as
   practice spots.
-- **A BYOK AI coach.** Bring your own API key for Google Gemini, Anthropic
-  Claude, OpenAI, OpenRouter, or any OpenAI-compatible endpoint (such as Ollama
-  or LM Studio) to explain every full review in its own words and answer your
-  questions, working only from the engine's exact numbers.
+- **A BYOK AI coach.** Connect Google Gemini, Anthropic Claude, OpenAI,
+  OpenRouter, or a local OpenAI-compatible server (Ollama, LM Studio) with your
+  own key to explain mistakes and answer questions strictly from the engine's
+  numbers.
 - **Correct and reproducible.** A deterministic rules engine, a fast
   evaluator and seeded deals: the same seed deals the same session, and a
   saved session is verified hand by hand when it is resumed.
@@ -140,20 +140,14 @@ mistakes have cost so far (per 100 hands, which is far steadier than your
 result). The session panel breaks the cost down by street and by kind of
 mistake, and scores the coach's questions by skill.
 
-With your own API key (Settings), you can connect Google Gemini, Anthropic
-Claude, OpenAI, OpenRouter, or a local OpenAI-compatible server (such as Ollama
-or LM Studio on `localhost`) and pick any model (with live key verification and
-model discovery). Self-hosted Docker deployments can also allow custom remote
-HTTPS endpoints via `web/nginx.conf`. The model receives the engine's facts for
-each decision (the hand so far, equity, pot odds, the bot's likely hands, the
-value of every option and your recurring leaks) and is told to use only those
-numbers, lead with the verdict, and cut anything that does not help the
-decision. Replies stream into the coach panel. Keys are kept in your tab's
-session storage by default (with an opt-in checkbox to remember them in local
-storage across restarts, saved separately per provider) and are sent straight to
-the provider you chose; each request sends the current hand's conversation and
-is billed to your key. Hand data never leaves your device unless you enable an
-AI coach.
+In Settings, connect Google Gemini, Anthropic Claude, OpenAI, OpenRouter, or a
+local OpenAI-compatible server (`localhost`) with your own key and model (with
+live key verification and model discovery; self-hosted Docker builds can allow
+remote HTTPS endpoints in `web/nginx.conf`). The model receives only the
+engine's exact facts, streams replies into the coach panel, and bills your key
+directly. Keys stay in `sessionStorage` by default (with an opt-in checkbox for
+`localStorage`, per provider); hand data never leaves your device unless you
+enable an AI coach.
 
 The coach measures in pots, not big blinds. After the flop sizes are shares
 of the pot; before it, multiples of the bet faced (2.5x, 3x). Each option is

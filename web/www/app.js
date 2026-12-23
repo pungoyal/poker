@@ -867,7 +867,7 @@ function drawSpectrum(view) {
         <button type="button" class="act-btn" data-act="fold" ${calling ? '' : 'disabled'}>Fold <kbd>F</kbd></button>
         <button type="button" class="act-btn act-call" data-act="${passiveKey}">${calling ? `Call ${chips(legal.to_call)}` : 'Check'} <kbd>C</kbd></button>
         ${r
-          ? `<button type="button" class="act-btn act-raise" data-act="raise" id="raise-button"><span id="raise-main">${rLabel.main}</span>${rLabel.sub ? ` <span class="mono" style="font-size:11.5px;opacity:0.8" id="raise-sub">· ${rLabel.sub}</span>` : '<span id="raise-sub"></span>'} <kbd>R</kbd></button>`
+          ? `<button type="button" class="act-btn act-raise" data-act="raise" id="raise-button"><span id="raise-main">${rLabel.main}</span><span class="mono" style="font-size:11.5px;opacity:0.8" id="raise-sub">${rLabel.sub ? `· ${rLabel.sub}` : ''}</span> <kbd>R</kbd></button>`
           : ''}
       </div>
     </div>`;
@@ -904,7 +904,7 @@ function setBet(amount, from) {
   const main = $('raise-main');
   const sub = $('raise-sub');
   if (main) main.textContent = lbl.main;
-  if (sub) sub.textContent = lbl.sub ? ` · ${lbl.sub}` : '';
+  if (sub) sub.textContent = lbl.sub ? `· ${lbl.sub}` : '';
   if (from !== 'slider' && $('bet-slider')) $('bet-slider').value = amount;
   if (from !== 'input' && $('bet-input')) $('bet-input').value = amount / S.view.bb;
   for (const col of document.querySelectorAll('.sizing-card[data-amount]')) {

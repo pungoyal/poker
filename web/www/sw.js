@@ -2,8 +2,8 @@
 // version is picked up as soon as there is a connection; the cache answers
 // only when the network does not, or when the page itself is slow to come
 // on a connection that stalls instead of failing.
-const CACHE = 'poker-v4';
-const FILES = ['./', 'index.html', 'style.css', 'app.js', 'claude.js', 'hands.js', 'worker.js',
+const CACHE = 'poker-v5';
+const FILES = ['./', 'index.html', 'style.css', 'app.js', 'llm.js', 'hands.js', 'worker.js',
   'pkg/poker_web.js', 'pkg/poker_web_bg.wasm', 'manifest.webmanifest', 'icon.svg'];
 // How long the page may take before a cached copy is shown instead.
 const PAGE_WAIT_MS = 4000;

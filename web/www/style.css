@@ -574,7 +574,7 @@ kbd { font: 500 10px/1 var(--mono); padding: 2px 5px; border-radius: 4px; backgr
 .spec-col.is-selected:not(.is-best):not(.is-you-mistake) .spec-bar { background: linear-gradient(180deg, #E2B864, #8D6A2A); }
 .spec-sub { font: 500 10px/1.25 var(--mono); color: var(--ink-2); text-align: center; }
 
-/* Autopsy Verdict + Integrated Claude Strip */
+/* Autopsy Verdict + Integrated AI Coach Strip */
 
 .autopsy-banner {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
@@ -932,6 +932,49 @@ dialog.menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 0; }
   background: var(--bg); border: 1px solid var(--line-strong); border-radius: var(--r-sm);
   padding: 8px 10px; color: var(--ink); font-size: 13px;
 }
+.badge-btn { cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+.badge-btn:hover { background: rgba(212,168,83,0.22); border-color: var(--brass); }
+
+.provider-tabs {
+  display: flex; flex-wrap: wrap; gap: 5px;
+}
+.provider-tab {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 6px 10px; border-radius: var(--r-sm);
+  background: var(--bg); border: 1px solid var(--line);
+  font: 500 12px/1 var(--sans); color: var(--ink-2);
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.provider-tab:hover { color: var(--ink); border-color: var(--line-strong); }
+.provider-tab[aria-selected="true"] {
+  background: var(--brass-soft); border-color: var(--brass); color: var(--brass-hi);
+}
+.provider-dot {
+  width: 6px; height: 6px; border-radius: 50%; background: var(--sage);
+}
+.input-with-actions {
+  display: flex; gap: 6px; align-items: stretch;
+}
+.input-with-actions input { flex: 1; min-width: 0; }
+.preset-chips {
+  display: flex; flex-wrap: wrap; gap: 5px;
+}
+.preset-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 9px; border-radius: 999px;
+  background: var(--bg); border: 1px solid var(--line);
+  font: 500 11.5px/1 var(--sans); color: var(--ink-2);
+}
+.preset-chip:hover { color: var(--ink); border-color: var(--brass-line); }
+.preset-chip.is-active { background: var(--brass-soft); border-color: var(--brass); color: var(--brass-hi); }
+.preset-chip small { font: 500 10px/1 var(--mono); opacity: 0.72; }
+.llm-status {
+  font: 500 11.5px/1.35 var(--mono); padding: 6px 9px; border-radius: var(--r-sm);
+  background: var(--bg); border: 1px solid var(--line); color: var(--ink-2);
+}
+.llm-status.is-ok { border-color: rgba(52,168,118,0.45); color: #67D3A2; }
+.llm-status.is-err { border-color: rgba(217,83,79,0.5); color: #F08A87; }
+
 .check { display: flex; align-items: flex-start; gap: 9px; cursor: pointer; font-size: 13px; }
 .check input { margin-top: 2px; accent-color: var(--brass); }
 .check small { display: block; font-size: 11.5px; color: var(--ink-2); }

@@ -1,4 +1,4 @@
-// ♠ poker — Zero-Void Decision Instrument client.
+// ♠ poker — Exploitative Heads-Up Studio client.
 // Draws the view the Rust/WASM engine returns and handles timing, storage,
 // keyboard ergonomics, navigation, and optional BYOK Claude streaming.
 
@@ -45,7 +45,8 @@ const S = {
   info: null,
   page: 'table',       // 'hub' | 'table' | 'drills' | 'opponents'
   lens: 'decide',      // mobile lens: 'decide' | 'range' | 'read'
-  spectrumTab: 'auto', // 'auto' | 'autopsy' | 'log'
+  inspectorTab: 'range', // 'range' | 'ev' | 'flow' | 'log'
+  spectrumTab: 'auto', // 'auto' | 'autopsy'
   rangeTab: 'auto',    // 'auto' | 'likelihood' | 'response'
   settings: { fourColour: true, fast: false, apiKey: '', model: '', ...load(STORE.settings, {}) },
   friends: load(STORE.friends, DEFAULT_FRIENDS),
@@ -99,8 +100,11 @@ const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
 function cardHTML(code, cls = '', i = 0) {
   const rank = code[0] === 'T' ? '10' : code[0];
   const suit = code[1];
-  return `<span class="card s-${suit} ${cls}" style="--i:${i}" role="img" aria-label="${rank}${SUITS[suit]}">` +
-    `<b>${rank}</b><i>${SUITS[suit]}</i></span>`;
+  const sym = SUITS[suit];
+  return `<span class="card s-${suit} ${cls}" style="--i:${i}" role="img" aria-label="${rank}${sym}">` +
+    `<span class="card-corner"><b>${rank}</b><s>${sym}</s></span>` +
+    `<i class="card-pip">${sym}</i>` +
+    `<span class="card-corner is-bot" aria-hidden="true"><b>${rank}</b><s>${sym}</s></span></span>`;
 }
 const miniCards = (codes) => codes.map((c) =>
   `<span class="mini s-${c[1]}">${c[0] === 'T' ? '10' : c[0]}${SUITS[c[1]]}</span>`).join('');
@@ -307,11 +311,10 @@ function draw(view) {
   }
 
   drawTopTelemetry(view);
-  drawFunnel(view);
   drawStage(view);
   drawCompass(view);
   drawSpectrum(view);
-  drawRange(view);
+  drawInspector(view);
   if (S.lens !== 'decide' && (view.quiz != null || (newDecision && view.last_review_id != null))) {
     $('lens-dot').hidden = false;
   }
@@ -324,94 +327,45 @@ function drawTopTelemetry(view) {
   let html;
   if (view.kind === 'drill') {
     const d = view.drill;
-    html = `<span class="t-brass">DRILL</span><span class="sep">·</span>` +
+    html = `<span class="t-dot" aria-hidden="true"></span><span class="t-brass">DRILL</span><span class="sep">·</span>` +
       `<b>Spot ${d.index}/${d.spots}</b><span class="sep">·</span>` +
       `<span class="t-pos">${d.correct} sound</span>`;
   } else {
     const s = view.session;
     const opp = view.opponent.hidden ? 'Mystery ?' : cap(view.opponent.label);
     const resCls = s.result > 0 ? 't-pos' : s.result < 0 ? 't-neg' : '';
-    html = `<b>Hand ${view.hand_no}</b><span class="sep hide-xs">·</span>` +
-      `<span class="hide-xs">vs. <b class="${view.opponent.hidden ? 't-brass' : ''}">${esc(opp)}</b></span>`;
+    html = `<span class="t-dot" aria-hidden="true"></span><b>Hand ${view.hand_no}</b><span class="sep hide-xs">·</span>` +
+      `<span class="hide-xs">vs. <b class="${view.opponent.hidden ? 't-brass' : ''}">${esc(opp)}</b></span>` +
+      `<span class="sep">·</span><span class="${resCls}">Session <b>${bb(s.result, true)}</b></span>`;
     if (s.reviewed > 0) {
-      html += `<span class="sep hide-m">·</span><span class="hide-m">Cost <b class="t-cost">${bb(s.given_up)}</b>` +
-        (s.per_100 != null ? ` (${Math.round(s.per_100)}/100)` : '') + `</span>`;
+      html += `<span class="sep hide-m">·</span><span class="hide-m t-cost">Mistake Cost <b>−${bb(s.given_up)}</b></span>`;
     }
-    html += `<span class="sep">·</span><b class="${resCls}">${bb(s.result, true)}</b>`;
   }
   put('bar-stats', html);
 }
 
-// ---- Upper Left: Bayesian Street Funnel -----------------------------------
+// ---- Left Stage: Sculptural Heads-Up Poker Table --------------------------
 
-function drawFunnel(view) {
+function streetRailHTML(view) {
   const t = view.table;
   const funnelByStreet = new Map((t.funnel ?? []).map((f) => [f.street.toLowerCase(), f]));
-  const streets = [];
-  for (const line of t.log) {
-    const at = line.indexOf(':');
-    const head = at > 0 ? line.slice(0, at) : line;
-    const streetWord = head.split(' ')[0];
-    const key = streetWord.toLowerCase();
-    streets.push({
-      street: streetWord,
-      head,
-      body: at > 0 ? line.slice(at + 1).trim() : '',
-      step: funnelByStreet.get(key) ?? null,
-    });
-  }
-  if (!streets.length) {
-    for (const step of (t.funnel ?? [])) {
-      streets.push({ street: step.street, head: step.street, body: '', step });
-    }
-  }
+  const currentIdx = Math.max(0, STREETS.findIndex((s) => s.toLowerCase() === t.street.toLowerCase()));
+  const shortNames = ['PF', 'FLOP', 'TURN', 'RIVER'];
+  const steps = STREETS.map((st, idx) => {
+    const step = funnelByStreet.get(st.toLowerCase());
+    const potStr = step?.pot != null ? ` ${chips(step.pot)}` : (idx === currentIdx ? ` ${chips(t.pot)}` : '');
+    const cls = idx === currentIdx ? 'is-now' : idx < currentIdx ? 'is-past' : '';
+    return `<span class="street-step ${cls}">${shortNames[idx]}${potStr}</span>`;
+  }).join('<span class="street-arrow">→</span>');
 
-  const rows = streets.map((item, idx) => {
-    const isCurrent = idx === streets.length - 1;
-    const step = item.step;
-    const hasCombos = step && step.total != null && step.total > 0;
-    const share = hasCombos ? step.to / step.total : null;
-    const boardTxt = item.head.includes(' ')
-      ? miniCards(t.board.slice(0, item.street === 'Flop' ? 3 : item.street === 'Turn' ? 4 : 5))
-      : '';
-    const doneCls = isCurrent && view.outcome ? 'is-done' : isCurrent ? 'is-current' : '';
-    const actionsText = item.body
-      ? esc(item.body)
-      : (isCurrent && view.phase === 'hero'
-        ? (view.legal?.to_call > 0 ? `<b>Your turn</b> · Face ${chips(view.legal.to_call)}` : '<b>Your turn</b> · Free to check')
-        : 'Waiting…');
-    const barHTML = hasCombos
-      ? `<div class="funnel-bar-wrap">
-          <div class="funnel-track"><div class="funnel-fill" style="width:${Math.max(4, Math.round(share * 100))}%"></div></div>
-          <span class="funnel-combos">${step.from !== step.to ? `${step.from}→` : ''}${step.to} (${pct(share)})</span>
-        </div>`
-      : '';
-    const potTxt = step?.pot != null ? `<span class="funnel-pot">Pot ${chips(step.pot)}</span>` : '';
-    return `<div class="funnel-row ${doneCls}">
-      <div class="funnel-top">
-        <span class="funnel-street">${esc(item.street)} ${boardTxt}</span>
-        ${potTxt}
-      </div>
-      ${barHTML}
-      <div class="funnel-actions">${actionsText}</div>
-    </div>`;
-  }).join('');
+  const latestFunnel = (t.funnel ?? []).at(-1);
+  const hasCombos = latestFunnel && latestFunnel.total > 0;
+  const comboPill = hasCombos
+    ? `<div class="combo-pill"><b>${latestFunnel.to}</b> combos (${pct(latestFunnel.to / latestFunnel.total)})</div>`
+    : `<div class="combo-pill"><b>${esc(t.street)}</b></div>`;
 
-  const eff = Math.min(t.hero.stack, t.bot.stack);
-  const spr = (eff / Math.max(1, t.pot)).toFixed(1);
-  put('mod-funnel', `
-    <div class="mod-head">
-      <span class="eyebrow">${view.mode === 'off' ? 'Hand Action Line' : 'Hand Funnel · Range Compression'}</span>
-      <span class="badge">${plural(streets.length, 'street')}</span>
-    </div>
-    <div class="funnel-list">${rows || '<p class="dim">Dealing…</p>'}</div>
-    <div class="funnel-top" style="margin-top:8px;padding-top:6px;border-top:1px solid var(--line)">
-      <span class="muted">SPR <b class="brass">${spr}×</b></span>
-      <span class="muted">Eff ${chips(eff)}</span>
-    </div>`);
+  return `<div class="stage-bar"><div class="street-rail">${steps}</div>${comboPill}</div>`;
 }
-
-// ---- Upper Center: Zero-Void Monumental Card Stage ------------------------
 
 function drawStage(view) {
   const t = view.table;
@@ -431,17 +385,17 @@ function drawStage(view) {
   const heroCards = t.hero.cards.map((c, i) =>
     cardHTML(c, `hero-card ${fresh ? 'deal' : ''} ${heroFolded ? 'mucked' : ''}`, i)).join('');
 
-  const slotLabels = ['F', 'F', 'F', 'TURN', 'RIVER'];
+  const slotLabels = ['FLOP', 'FLOP', 'FLOP', 'TURN', 'RIVER'];
   const board = [0, 1, 2, 3, 4].map((i) => (t.board[i]
     ? cardHTML(t.board[i], oldBoard[i] === t.board[i] ? '' : 'deal', Math.max(0, i - oldBoard.length))
     : `<span class="card slot">${slotLabels[i]}</span>`)).join('');
 
-  const oppName = view.opponent.hidden ? 'Mystery' : cap(view.opponent.label);
+  const oppName = view.opponent.hidden ? 'Mystery ?' : cap(view.opponent.label);
   const posBadge = (isBtn) => isBtn
     ? '<span class="seat-pos is-btn">BTN</span>'
     : '<span class="seat-pos">BB</span>';
   const botAction = turn === 'bot'
-    ? '<span class="action-pill is-think">thinking…</span>'
+    ? '<span class="action-pill is-think">Thinking…</span>'
     : t.bot.rank
       ? `<span class="action-pill">${esc(t.bot.rank)}</span>`
       : t.last?.who === 'bot'
@@ -455,9 +409,9 @@ function drawStage(view) {
     const net = o.net / view.bb;
     const text = o.winner === 'split' ? 'Split pot' : o.winner === 'hero' ? `You win ${bb(net)}` : `You lose ${bb(-net)}`;
     potBlock = `<div class="pot-pill ${o.winner === 'hero' ? 'is-win' : o.winner === 'bot' ? 'is-lose' : ''}">` +
-      `<span>Pot ${chips(t.pot)}</span><span>·</span><b>${text}</b></div>`;
+      `<span>POT ${chips(t.pot)}</span><span class="muted">·</span><b>${text}</b></div>`;
   } else {
-    potBlock = `<div class="pot-pill"><span>Pot</span><b>${chips(t.pot)}</b><span>·</span><span>${esc(t.street)}</span><span>·</span><span>SPR ${spr}×</span></div>`;
+    potBlock = `<div class="pot-pill"><b>POT ${chips(t.pot)}</b><span class="muted">·</span><span>SPR ${spr}×</span></div>`;
   }
 
   let rightAction = '';
@@ -467,39 +421,47 @@ function drawStage(view) {
   } else if (view.phase === 'over') {
     rightAction = `<button type="button" class="next-btn-inline" data-do="${view.kind === 'drill' ? 'back' : 'new'}">${view.kind === 'drill' ? 'Back to table' : 'New session →'}</button>`;
   } else if (view.phase === 'hero' && view.mode !== 'off') {
-    const eqText = S.showNumbers && view.spot ? `${pct(view.spot.equity)} Eq · Hide` : 'Equity · Peek';
+    const eqText = S.showNumbers && view.spot ? `Live ${pct(view.spot.equity)} Eq · Hide` : 'Peek EV & Range';
     rightAction = `<button type="button" class="peek-btn" data-do="peek" aria-pressed="${S.showNumbers}">` +
-      `<span>${S.showNumbers ? '◉' : '🔒'} ${eqText}</span><kbd>N</kbd></button>`;
+      `<span>${eqText}</span><kbd>N</kbd></button>`;
   }
 
   put('mod-stage', `
-    <div class="stage-row">
-      <div class="seat-pill ${turn === 'bot' ? 'is-turn' : ''}">
-        <span class="seat-avatar" aria-hidden="true">${view.opponent.hidden ? '?' : oppName[0]}</span>
-        <b>${esc(oppName)}</b>
-        ${posBadge(t.bot.button)}
-        <span class="seat-stack">${t.bot.stack === 0 && !o ? 'ALL-IN' : chips(t.bot.stack)}</span>
-      </div>
-      <div class="cards-row compact">${botCards}${botAction}</div>
-    </div>
-
-    <div class="stage-center">
-      <div class="cards-row" aria-label="Board cards">${board}</div>
-      ${potBlock}
-    </div>
-
-    <div class="stage-row">
-      <div class="hero-block">
-        <div class="cards-row compact">${heroCards}</div>
-        <div class="hero-meta">
-          <div class="hero-meta-top">
-            <span>You</span>${posBadge(t.hero.button)}
-            <span class="seat-stack">${t.hero.stack === 0 && !o ? 'ALL-IN' : chips(t.hero.stack)}</span>
+    ${streetRailHTML(view)}
+    <div class="table-rail">
+      <div class="table-trim">
+        <div class="table-felt">
+          <div class="villain-zone">
+            <div class="seat-pill ${turn === 'bot' ? 'is-turn' : ''}">
+              <span class="seat-avatar" aria-hidden="true">${view.opponent.hidden ? '?' : oppName[0]}</span>
+              <b>${esc(oppName)}</b>
+              ${posBadge(t.bot.button)}
+              <span class="seat-stack">${t.bot.stack === 0 && !o ? 'ALL-IN' : chips(t.bot.stack)}</span>
+            </div>
+            <div class="villain-cards-row">
+              <div class="cards-fan bot-fan">${botCards}</div>
+              ${botAction}
+            </div>
           </div>
-          <div class="hero-made">${esc(t.hero.rank ?? t.hero.hand)}</div>
+
+          <div class="board-zone">
+            <div class="cards-row" aria-label="Board cards">${board}</div>
+            ${potBlock}
+          </div>
+
+          <div class="hero-zone">
+            <div class="cards-fan">${heroCards}</div>
+            <div class="hero-info-card ${turn === 'hero' ? 'is-turn' : ''}">
+              <div class="hero-meta-top">
+                <span>You</span>${posBadge(t.hero.button)}
+                <span class="seat-stack">${t.hero.stack === 0 && !o ? 'ALL-IN' : chips(t.hero.stack)}</span>
+              </div>
+              <div class="hero-made">${esc(t.hero.rank ?? t.hero.hand)}</div>
+            </div>
+            ${rightAction}
+          </div>
         </div>
       </div>
-      ${rightAction}
     </div>`);
 
   S.drawn.hand = key;
@@ -507,10 +469,10 @@ function drawStage(view) {
   S.drawn.shown = shown;
 }
 
-// ---- Upper Right: 2D Mystery Archetype Read Compass -----------------------
+// ---- Right Rail Top: 2D Mystery Archetype Read Compass --------------------
 
 function compassSVG(seen, revealedStyle, customProfile = null) {
-  const W = 280, H = 148, padX = 24, padY = 18;
+  const W = 320, H = 158, padX = 28, padY = 22;
   const toX = (v) => padX + Math.min(1, Math.max(0, v)) * (W - 2 * padX);
   const toY = (v) => padY + (1 - Math.min(1, Math.max(0, v))) * (H - 2 * padY);
 
@@ -518,42 +480,42 @@ function compassSVG(seen, revealedStyle, customProfile = null) {
     const pt = compassPoint(c.vpip, c.agg, c.pfr);
     const cx = toX(pt.x), cy = toY(pt.y);
     const active = revealedStyle === key;
-    return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${active ? 4.5 : 3}" fill="${active ? '#D4A853' : 'rgba(255,255,255,0.22)'}"/>`;
+    return `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${active ? 5 : 3}" fill="${active ? '#F6C976' : 'rgba(255,255,255,0.22)'}"/>`;
   }).join('');
 
   let dot = '';
   if (seen && seen.hands > 0) {
     const pt = compassPoint(seen.plays, seen.aggression, seen.raises);
     const cx = toX(pt.x), cy = toY(pt.y);
-    // Uncertainty circle shrinks as hand sample grows (1 -> 25+ hands)
-    const radius = Math.max(11, 34 - Math.min(25, seen.hands) * 0.9);
+    const radius = Math.max(12, 34 - Math.min(25, seen.hands) * 0.85);
     dot = `
-      <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${radius.toFixed(1)}" fill="rgba(212,168,83,0.12)" stroke="rgba(212,168,83,0.55)" stroke-width="1" stroke-dasharray="3 3"/>
-      <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.5" fill="#E8C476" stroke="#0D0F0E" stroke-width="1.5"/>`;
+      <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${radius.toFixed(1)}" fill="rgba(216,174,94,0.13)" stroke="rgba(246,201,118,0.55)" stroke-width="1" stroke-dasharray="3 3"/>
+      <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="10" fill="rgba(246,201,118,0.22)"/>
+      <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="5" fill="#F6C976" stroke="#0B0D0C" stroke-width="1.5"/>`;
   } else if (customProfile) {
     const pt = compassPoint(customProfile.vpip, customProfile.aggression, customProfile.pfr);
     const cx = toX(pt.x), cy = toY(pt.y);
-    dot = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="15" fill="rgba(212,168,83,0.14)" stroke="rgba(212,168,83,0.55)" stroke-width="1"/>
-      <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.5" fill="#E8C476"/>`;
+    dot = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="15" fill="rgba(216,174,94,0.15)" stroke="rgba(246,201,118,0.55)" stroke-width="1"/>
+      <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="5" fill="#F6C976"/>`;
   } else if (revealedStyle && ARCHETYPE_COORDS[revealedStyle]) {
     const c = ARCHETYPE_COORDS[revealedStyle];
     const pt = compassPoint(c.vpip, c.agg, c.pfr);
     const cx = toX(pt.x), cy = toY(pt.y);
-    dot = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="16" fill="rgba(212,168,83,0.14)" stroke="rgba(212,168,83,0.5)" stroke-width="1"/>
-      <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="4.5" fill="#E8C476"/>`;
+    dot = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="16" fill="rgba(216,174,94,0.15)" stroke="rgba(246,201,118,0.5)" stroke-width="1"/>
+      <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="5" fill="#F6C976"/>`;
   }
 
   return `<svg class="compass-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="2D opponent tendency compass">
-    <line x1="${W / 2}" y1="10" x2="${W / 2}" y2="${H - 10}" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
-    <line x1="10" y1="${H / 2}" x2="${W - 10}" y2="${H / 2}" stroke="rgba(255,255,255,0.08)" stroke-width="1"/>
-    <text x="10" y="14" fill="#67D3A2" font-size="8.5" font-family="JetBrains Mono, monospace" font-weight="600">STATION</text>
-    <text x="${W - 10}" y="14" text-anchor="end" fill="#F08A87" font-size="8.5" font-family="JetBrains Mono, monospace" font-weight="600">MANIAC</text>
-    <text x="10" y="${H - 6}" fill="#8EC0EB" font-size="8.5" font-family="JetBrains Mono, monospace" font-weight="600">NIT</text>
-    <text x="${W - 10}" y="${H - 6}" text-anchor="end" fill="#9AA39E" font-size="8.5" font-family="JetBrains Mono, monospace" font-weight="600">SOLID</text>
-    <text x="${W / 2}" y="12" text-anchor="middle" fill="#646E69" font-size="7.5" font-family="JetBrains Mono, monospace">LOOSE</text>
-    <text x="${W / 2}" y="${H - 5}" text-anchor="middle" fill="#646E69" font-size="7.5" font-family="JetBrains Mono, monospace">TIGHT</text>
-    <text x="8" y="${H / 2 - 4}" fill="#646E69" font-size="7.5" font-family="JetBrains Mono, monospace">PASSIVE</text>
-    <text x="${W - 8}" y="${H / 2 - 4}" text-anchor="end" fill="#646E69" font-size="7.5" font-family="JetBrains Mono, monospace">AGGR</text>
+    <line x1="${W / 2}" y1="12" x2="${W / 2}" y2="${H - 12}" stroke="rgba(255,255,255,0.1)" stroke-width="1"/>
+    <line x1="12" y1="${H / 2}" x2="${W - 12}" y2="${H / 2}" stroke="rgba(255,255,255,0.1)" stroke-width="1"/>
+    <text x="12" y="18" fill="#A8B0AC" font-size="10.5" font-family="JetBrains Mono, monospace" font-weight="500">Station</text>
+    <text x="${W - 12}" y="18" text-anchor="end" fill="#A8B0AC" font-size="10.5" font-family="JetBrains Mono, monospace" font-weight="500">Maniac</text>
+    <text x="12" y="${H - 9}" fill="#A8B0AC" font-size="10.5" font-family="JetBrains Mono, monospace" font-weight="500">Nit</text>
+    <text x="${W - 12}" y="${H - 9}" text-anchor="end" fill="#A8B0AC" font-size="10.5" font-family="JetBrains Mono, monospace" font-weight="500">Solid</text>
+    <text x="${W / 2}" y="15" text-anchor="middle" fill="#737D78" font-size="8.5" font-family="JetBrains Mono, monospace" letter-spacing="0.06em">LOOSE</text>
+    <text x="${W / 2}" y="${H - 6}" text-anchor="middle" fill="#737D78" font-size="8.5" font-family="JetBrains Mono, monospace" letter-spacing="0.06em">TIGHT</text>
+    <text x="10" y="${H / 2 - 5}" fill="#737D78" font-size="8.5" font-family="JetBrains Mono, monospace">PASSIVE</text>
+    <text x="${W - 10}" y="${H / 2 - 5}" text-anchor="end" fill="#737D78" font-size="8.5" font-family="JetBrains Mono, monospace">AGGR</text>
     ${refs}
     ${dot}
   </svg>`;
@@ -565,24 +527,25 @@ function drawCompass(view) {
   const styles = S.info?.styles ?? [];
   const headerCtrl = o.hidden
     ? `<select class="compass-select" id="guess-select" aria-label="Your archetype hypothesis">
-        <option value="" ${!o.guess ? 'selected' : ''}>Read: Unknown ▾</option>
+        <option value="" ${!o.guess ? 'selected' : ''}>Read: Unknown</option>
         ${styles.map((s) => `<option value="${esc(s.name)}" ${o.guess === s.name ? 'selected' : ''}>Read: ${esc(cap(s.name))}</option>`).join('')}
       </select>`
     : `<span class="badge badge-brass">${esc(cap(o.label))}</span>`;
 
-  const stat = (label, val) => `<div class="stat-chip"><span>${label}</span><b>${val == null ? '–' : pct(val)}</b></div>`;
+  const stat = (label, val, hi = false) =>
+    `<div class="stat-chip ${hi ? 'is-hi' : ''}"><span>${label}</span><b>${val == null ? '–' : pct(val)}</b></div>`;
   const footer = seen
     ? `<div class="compass-stats">
         ${stat('VPIP', seen.plays)}
         ${stat('PFR', seen.raises)}
-        ${stat('Fold', seen.folds)}
-        ${stat('Agg', seen.aggression)}
+        ${stat('FOLD', seen.folds, seen.folds != null && (seen.folds >= 0.5 || seen.folds <= 0.25))}
+        ${stat('AGG', seen.aggression, seen.aggression != null && seen.aggression >= 0.6)}
       </div>`
-    : `<p class="dim" style="margin:0;font-size:12px">${esc(o.counter ?? o.blurb ?? '')}</p>`;
+    : `<p class="dim" style="margin:0;font-size:12.5px">${esc(o.counter ?? o.blurb ?? '')}</p>`;
 
   put('mod-compass', `
     <div class="mod-head">
-      <span class="eyebrow">${o.hidden ? 'Mystery Read Compass' : 'Opponent Profile'} ${seen ? `· ${seen.hands}h` : ''}</span>
+      <span class="eyebrow">${o.hidden ? 'Mystery Read' : 'Opponent Profile'} ${seen ? `· ${seen.hands} ${seen.hands === 1 ? 'hand' : 'hands'}` : ''}</span>
       ${headerCtrl}
     </div>
     <div class="compass-body">
@@ -720,86 +683,73 @@ function coachLogHTML(view) {
   return `<div class="feed-scroll" id="feed-scroll">${items || '<p class="dim">Coach log starts on your first decision.</p>'}</div>` + claudeStripHTML(view, null);
 }
 
+function evBarsHTML(rows, grade = 'good') {
+  const order = (row) => {
+    if (row.action_key === 'fold') return 0;
+    if (row.action_key === 'check' || row.action_key === 'call') return 1;
+    return 10 + (row.amount ?? 0);
+  };
+  const ordered = [...rows].sort((a, b) => order(a) - order(b));
+  return `<div class="ev-bars-list">${ordered.map((row) => {
+    const w = evHeightPct(row.ev, rows);
+    const isBadYou = row.chosen && !row.best && (grade === 'mistake' || grade === 'blunder' || grade === 'inaccuracy');
+    const cls = [
+      row.best ? 'is-best' : '',
+      isBadYou ? 'is-you-mistake' : (row.chosen && row.best ? 'is-you-good' : ''),
+    ].join(' ');
+    const tag = row.best && row.chosen ? '<span class="badge badge-sage">BEST · YOU</span>'
+      : row.best ? '<span class="badge badge-sage">BEST</span>'
+      : row.chosen ? `<span class="badge ${isBadYou ? 'badge-crimson' : 'badge-brass'}">YOU</span>` : '';
+    const evTxt = row.best ? 'BEST' : minus(row.gap_text ?? '');
+    const meta = row.folds != null ? `<span class="dim">f${pct(row.folds)}</span>` : '';
+    return `<div class="ev-bar-row ${cls}">
+      <span class="ev-bar-name"><span>${esc(row.name.replace(/ \(.*\)/, ''))}</span>${tag}</span>
+      <div class="ev-bar-track"><div class="ev-bar-fill" style="width:${w}%"></div></div>
+      <span class="ev-bar-val">${meta}<b class="${row.best ? 'pos' : isBadYou ? 'neg' : 'dim'}">${evTxt}</b></span>
+    </div>`;
+  }).join('')}</div>`;
+}
+
 function drawSpectrum(view) {
   const lastReview = view.last_review_id != null
     ? view.feed.find((i) => i.id === view.last_review_id)
     : null;
   const naturalAutopsy = (view.phase === 'next' || view.phase === 'over' || (view.phase === 'bot' && lastReview)) && Boolean(lastReview);
   const showAutopsy = Boolean(lastReview) && (S.spectrumTab === 'autopsy' || (S.spectrumTab === 'auto' && naturalAutopsy));
-  const hasPrevTab = view.phase === 'hero' && Boolean(lastReview);
-  const header = `
-    <div class="mod-head">
-      <span class="eyebrow">${S.spectrumTab === 'log' ? 'Coach & Session Log' : showAutopsy ? 'In-Place EV Spectrum Autopsy' : 'Decision Geometry Spectrum'}</span>
-      <div class="pill-toggle">
-        <button type="button" class="${S.spectrumTab === 'auto' ? 'is-on' : ''}" data-spectab="auto">${naturalAutopsy ? 'Autopsy' : 'Spectrum'}</button>
-        ${hasPrevTab ? `<button type="button" class="${S.spectrumTab === 'autopsy' ? 'is-on' : ''}" data-spectab="autopsy">Last Autopsy</button>` : ''}
-        <button type="button" class="${S.spectrumTab === 'log' ? 'is-on' : ''}" data-spectab="log">Coach Log</button>
-      </div>
-    </div>`;
 
-  if (S.spectrumTab === 'log') {
-    put('mod-spectrum', header + coachLogHTML(view));
-    const sc = $('feed-scroll');
-    if (sc) sc.scrollTop = sc.scrollHeight;
-    return;
-  }
-
-  // ---- STATE B: IN-PLACE POST-DECISION EV WATERFALL AUTOPSY ----
+  // ---- STATE B: POST-DECISION AUTOPSY CARD (COMPACT, IN-CONSOLE) ----
   if (showAutopsy) {
     const r = lastReview;
     const badgeCls = r.grade === 'good' || r.grade === 'close' ? 'sage' : r.grade === 'inaccuracy' ? 'amber' : 'crimson';
-    const order = (row) => {
-      if (row.action_key === 'fold') return 0;
-      if (row.action_key === 'check' || row.action_key === 'call') return 1;
-      return 10 + (row.amount ?? 0);
-    };
-    const ordered = [...r.rows].sort((a, b) => order(a) - order(b));
-    const cols = ordered.map((row) => {
-      const h = evHeightPct(row.ev, r.rows);
-      const isBadYou = row.chosen && !row.best && (r.grade === 'mistake' || r.grade === 'blunder' || r.grade === 'inaccuracy');
-      const cls = [
-        row.best ? 'is-best' : '',
-        isBadYou ? 'is-you-mistake' : (row.chosen && row.best ? 'is-you-good' : row.chosen ? 'is-selected' : ''),
-      ].join(' ');
-      const topBadge = row.best && row.chosen ? '<span class="badge badge-sage">★ BEST · YOU</span>'
-        : row.best ? '<span class="badge badge-sage">★ BEST</span>'
-        : row.chosen ? `<span class="badge ${isBadYou ? 'badge-crimson' : 'badge-brass'}">YOU</span>` : '';
-      const evTxt = row.best ? 'BEST' : minus(row.gap_text ?? '');
-      const sub = row.folds != null
-        ? `Folds ${pct(row.folds)} · Eq ${pct(row.equity_called)}`
-        : (row.action_key === 'fold' ? 'Surrender pot' : `Eq ${pct(r.equity)}`);
-      return `<div class="spec-col ${cls}" data-col-kind="${row.action_key}">
-        <div class="spec-head"><span class="spec-title">${esc(row.name.replace(/ \(.*\)/, ''))}</span></div>
-        <div class="spec-meter-wrap">
-          <div style="text-align:center">${topBadge}</div>
-          <div class="spec-ev-label ${row.best ? 'pos' : isBadYou ? 'neg' : 'dim'}">${evTxt}</div>
-          <div class="spec-bar-stage"><div class="spec-bar" style="height:${h}%"></div></div>
-          <div class="spec-sub">${sub}</div>
-        </div>
-      </div>`;
-    }).join('');
-
     const costCls = r.grade === 'close' ? 'dim' : r.grade === 'inaccuracy' ? 'cost' : 'neg';
     const costLine = r.loss > 0
       ? `<div class="autopsy-cost ${costCls}">−${esc(r.loss_text.replace(' of the pot', ' pot'))}<small>−${bb(r.loss_bb ?? 0)}</small></div>`
       : `<div class="autopsy-cost pos">Optimal${r.run >= 3 ? `<small>×${r.run} streak</small>` : ''}</div>`;
-
     const verdictTitle = r.points?.[0] ?? r.note ?? `${r.action} reviewed.`;
-    put('mod-spectrum', `${header}
-      <div class="autopsy-banner grade-${r.grade}">
-        <div>
-          <span class="badge badge-${badgeCls}">${esc(r.label.toUpperCase())}</span>
-          <p class="autopsy-headline">${esc(verdictTitle)}</p>
-          <div class="autopsy-meta">${esc(r.street)} · ${esc(r.headline)} · ${pct(r.equity)} eq vs ${esc(r.against)}</div>
+    const backBtn = view.phase === 'hero'
+      ? `<button type="button" class="btn btn-sm" data-spectab="auto">← Back to decision</button>`
+      : '';
+
+    put('mod-spectrum', `
+      <div class="autopsy-card grade-${r.grade}">
+        <div class="autopsy-head">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="badge badge-${badgeCls}">${esc(r.label.toUpperCase())}</span>
+              ${backBtn}
+            </div>
+            <p class="autopsy-headline">${esc(verdictTitle)}</p>
+            <div class="autopsy-meta">${esc(r.street)} · ${esc(r.headline)} · ${pct(r.equity)} eq vs ${esc(r.against)}</div>
+          </div>
+          ${costLine}
         </div>
-        ${costLine}
-      </div>
-      <div class="spectrum-grid">${cols}</div>
-      ${claudeStripHTML(view, r)}`);
+        ${evBarsHTML(r.rows, r.grade)}
+        ${claudeStripHTML(view, r)}
+      </div>`);
     return;
   }
 
-  // ---- STATE A: HERO TO ACT (DECISION GEOMETRY / LIVE NUMBERS SPECTRUM) ----
+  // ---- STATE A: HERO TO ACT (ERGONOMIC COMPACT ACTION CONSOLE) ----
   const legal = view.legal;
   if (view.phase === 'hero' && legal) {
     const r = legal.raise;
@@ -807,38 +757,30 @@ function drawSpectrum(view) {
     const live = S.showNumbers && Boolean(view.spot?.rows?.length);
     const spotRows = view.spot?.rows ?? [];
 
-    const columns = [];
-    // Passive column (Check or Call)
+    const presets = [];
     const passiveKey = calling ? 'call' : 'check';
     const passiveRow = live ? findRowForAction(spotRows, passiveKey) : null;
-    columns.push({
+    presets.push({
       kind: passiveKey,
       title: calling ? 'Call' : 'Check',
       kbd: 'C',
-      amtText: calling ? chips(legal.to_call) : '0bb',
-      geo1: calling ? `Needs ${pct(legal.pot_odds)} eq` : 'Free card',
-      geo2: calling ? `Into ${chips(legal.pot)}` : `SPR ${legal.stacks_to_pot.toFixed(1)}×`,
+      sub: calling ? `${chips(legal.to_call)} · ${pct(legal.pot_odds)} eq` : '0bb · Free card',
       row: passiveRow,
       act: passiveKey,
     });
 
-    // Raise size preset columns
     if (r) {
       const amount = Math.min(Math.max(S.bet ?? r.min, r.min), r.max);
       S.bet = amount;
       r.presets.forEach((p, idx) => {
         const added = Math.max(0, p.amount - view.table.hero.bet);
         const beFold = added / Math.max(1, legal.pot + added);
-        const newPot = legal.pot + added + Math.max(0, p.amount - legal.opp_commit);
-        const remStack = Math.max(0, Math.min(view.table.hero.stack - added, view.table.bot.stack - Math.max(0, p.amount - legal.opp_commit)));
-        const newSpr = (remStack / Math.max(1, newPot)).toFixed(1);
-        columns.push({
+        const label = p.label === 'All-in' ? 'All-in' : p.label;
+        presets.push({
           kind: 'raise',
-          title: p.label === 'All-in' ? 'All-in' : `${r.verb === 'Bet' ? 'Bet' : 'Raise'} ${p.label}`,
+          title: label,
           kbd: String(idx + 1),
-          amtText: chips(p.amount),
-          geo1: `Needs ${pct(beFold)} folds`,
-          geo2: p.amount >= r.max ? 'Jam' : `New SPR ${newSpr}×`,
+          sub: p.amount >= r.max ? chips(p.amount) : `${chips(p.amount)} · ${pct(beFold)} FE`,
           amount: p.amount,
           selected: p.amount === amount,
           row: live ? findRowForAction(spotRows, 'raise', p.amount) : null,
@@ -846,33 +788,17 @@ function drawSpectrum(view) {
       });
     }
 
-    const colHTML = columns.map((col) => {
+    const sizingHTML = presets.map((col) => {
       const isBest = live && col.row?.best;
       const cls = [col.selected ? 'is-selected' : '', isBest ? 'is-best' : ''].join(' ');
       const dataAttr = col.act ? `data-act="${col.act}"` : `data-amount="${col.amount}"`;
-      let inner;
-      if (live && col.row) {
-        const h = evHeightPct(col.row.ev, spotRows);
-        const evTxt = col.row.best ? '★ BEST' : minus(col.row.gap_text ?? '');
-        const sub = col.row.folds != null
-          ? `Folds ${pct(col.row.folds)} · Eq ${pct(col.row.equity_called)}`
-          : col.geo1;
-        inner = `<div class="spec-meter-wrap">
-          <div class="spec-ev-label ${col.row.best ? 'pos' : 'dim'}">${evTxt}</div>
-          <div class="spec-bar-stage"><div class="spec-bar" style="height:${h}%"></div></div>
-          <div class="spec-sub">${sub}</div>
-        </div>`;
-      } else {
-        const maskText = live ? 'Unpriced (&gt;2× pot)' : 'EV hidden · [N]';
-        inner = `<div class="spec-geo"><span>${col.geo1}</span><span class="muted">${col.geo2}</span></div>
-          ${view.mode !== 'off' ? `<div class="spec-mask">${maskText}</div>` : ''}`;
-      }
-      return `<button type="button" class="spec-col ${cls}" data-col-kind="${col.kind}" ${dataAttr}>
-        <div>
-          <div class="spec-head"><span class="spec-title">${esc(col.title)}</span><kbd>${col.kbd}</kbd></div>
-          <div class="spec-amt">${col.amtText}</div>
-        </div>
-        ${inner}
+      const evLine = live && col.row
+        ? `<div class="sizing-card-ev ${col.row.best ? 'pos' : 'dim'}">${col.row.best ? '★ BEST' : minus(col.row.gap_text ?? '')}${col.row.folds != null ? ` · f${pct(col.row.folds)}` : ''}</div>`
+        : '';
+      return `<button type="button" class="sizing-card ${cls}" data-col-kind="${col.kind}" ${dataAttr}>
+        <div class="sizing-card-top"><span>${esc(col.title)}</span><kbd>${col.kbd}</kbd></div>
+        <div class="sizing-card-sub">${col.sub}</div>
+        ${evLine}
       </button>`;
     }).join('');
 
@@ -886,11 +812,13 @@ function drawSpectrum(view) {
 
     const commit = `<div class="commit-bar">
       ${slider}
-      <button type="button" class="act-btn" data-act="fold" ${calling ? '' : 'disabled'}>Fold <kbd>F</kbd></button>
-      <button type="button" class="act-btn act-call" data-act="${passiveKey}">${calling ? `Call ${chips(legal.to_call)}` : 'Check'} <kbd>C</kbd></button>
-      ${r
-        ? `<button type="button" class="act-btn act-raise" data-act="raise" id="raise-button"><span id="raise-main">${rLabel.main}</span>${rLabel.sub ? ` <span class="mono" style="font-size:11px;opacity:0.75" id="raise-sub">· ${rLabel.sub}</span>` : '<span id="raise-sub"></span>'} <kbd>R</kbd></button>`
-        : ''}
+      <div class="commit-actions">
+        <button type="button" class="act-btn" data-act="fold" ${calling ? '' : 'disabled'}>Fold <kbd>F</kbd></button>
+        <button type="button" class="act-btn act-call" data-act="${passiveKey}">${calling ? `Call ${chips(legal.to_call)}` : 'Check'} <kbd>C</kbd></button>
+        ${r
+          ? `<button type="button" class="act-btn act-raise" data-act="raise" id="raise-button"><span id="raise-main">${rLabel.main}</span>${rLabel.sub ? ` <span class="mono" style="font-size:11.5px;opacity:0.8" id="raise-sub">· ${rLabel.sub}</span>` : '<span id="raise-sub"></span>'} <kbd>R</kbd></button>`
+          : ''}
+      </div>
     </div>`;
 
     const whisper = lastReview
@@ -901,17 +829,17 @@ function drawSpectrum(view) {
         </button>`
       : '';
 
-    put('mod-spectrum', `${header}${whisper}${socraticHTML(view)}<div class="spectrum-grid">${colHTML}</div>${commit}`);
+    put('mod-spectrum', `${whisper}${socraticHTML(view)}<div class="sizing-strip">${sizingHTML}</div>${commit}`);
     syncSlider();
     return;
   }
 
   // ---- WAITING / RUNOUT / END WITHOUT REVIEW ----
   const msg = view.phase === 'runout' ? 'All-in — running out the remaining cards…'
-    : view.phase === 'bot' ? 'Opponent is acting…'
+    : view.phase === 'bot' ? 'Opponent is thinking…'
     : view.phase === 'over' ? 'Session complete. Inspect the report or start a new session.'
-    : 'Hand complete. Deal the next hand when ready.';
-  put('mod-spectrum', `${header}<div class="loading"><div class="spinner" ${view.phase === 'bot' || view.phase === 'runout' ? '' : 'hidden'}></div><p>${msg}</p></div>`);
+    : 'Hand complete. Press Space or click Deal next hand.';
+  put('mod-spectrum', `<div class="status-banner"><div class="spinner" ${view.phase === 'bot' || view.phase === 'runout' ? '' : 'hidden'}></div><span>${msg}</span></div>`);
 }
 
 function setBet(amount, from) {
@@ -928,7 +856,7 @@ function setBet(amount, from) {
   if (sub) sub.textContent = lbl.sub ? ` · ${lbl.sub}` : '';
   if (from !== 'slider' && $('bet-slider')) $('bet-slider').value = amount;
   if (from !== 'input' && $('bet-input')) $('bet-input').value = amount / S.view.bb;
-  for (const col of document.querySelectorAll('.spec-col[data-amount]')) {
+  for (const col of document.querySelectorAll('.sizing-card[data-amount]')) {
     col.classList.toggle('is-selected', Number(col.dataset.amount) === amount);
   }
   S.drawn.sections['mod-spectrum'] = null;
@@ -942,17 +870,93 @@ function syncSlider() {
   slider.style.setProperty('--fill', max > min ? `${((slider.value - min) / (max - min)) * 100}%` : '100%');
 }
 
-// ---- Lower Right: Action-Linked 13×13 Range Anatomy -----------------------
+// ---- Right Rail Bottom: Live 4-Tab Inspector ------------------------------
 
-function drawRange(view) {
+function funnelBodyHTML(view) {
+  const t = view.table;
+  const funnelByStreet = new Map((t.funnel ?? []).map((f) => [f.street.toLowerCase(), f]));
+  const streets = [];
+  for (const line of t.log) {
+    const at = line.indexOf(':');
+    const head = at > 0 ? line.slice(0, at) : line;
+    const streetWord = head.split(' ')[0];
+    streets.push({
+      street: streetWord,
+      head,
+      body: at > 0 ? line.slice(at + 1).trim() : '',
+      step: funnelByStreet.get(streetWord.toLowerCase()) ?? null,
+    });
+  }
+  if (!streets.length) {
+    for (const step of (t.funnel ?? [])) streets.push({ street: step.street, head: step.street, body: '', step });
+  }
+  const rows = streets.map((item, idx) => {
+    const isCurrent = idx === streets.length - 1;
+    const step = item.step;
+    const hasCombos = step && step.total != null && step.total > 0;
+    const share = hasCombos ? step.to / step.total : null;
+    const boardTxt = item.head.includes(' ')
+      ? miniCards(t.board.slice(0, item.street === 'Flop' ? 3 : item.street === 'Turn' ? 4 : 5))
+      : '';
+    const doneCls = isCurrent && view.outcome ? 'is-done' : isCurrent ? 'is-current' : '';
+    const actionsText = item.body
+      ? esc(item.body)
+      : (isCurrent && view.phase === 'hero'
+        ? (view.legal?.to_call > 0 ? `<b>Your turn</b> · Face ${chips(view.legal.to_call)}` : '<b>Your turn</b> · Free to check')
+        : 'Waiting…');
+    const barHTML = hasCombos
+      ? `<div class="funnel-bar-wrap">
+          <div class="funnel-track"><div class="funnel-fill" style="width:${Math.max(4, Math.round(share * 100))}%"></div></div>
+          <span class="funnel-combos">${step.from !== step.to ? `${step.from}→` : ''}${step.to} (${pct(share)})</span>
+        </div>`
+      : '';
+    const potTxt = step?.pot != null ? `<span class="funnel-pot">Pot ${chips(step.pot)}</span>` : '';
+    return `<div class="funnel-row ${doneCls}">
+      <div class="funnel-top"><span class="funnel-street">${esc(item.street)} ${boardTxt}</span>${potTxt}</div>
+      ${barHTML}
+      <div class="funnel-actions">${actionsText}</div>
+    </div>`;
+  }).join('');
+  const eff = Math.min(t.hero.stack, t.bot.stack);
+  const spr = (eff / Math.max(1, t.pot)).toFixed(1);
+  return `<div class="funnel-list">${rows || '<p class="dim">Dealing…</p>'}</div>
+    <div class="funnel-top" style="padding-top:8px;border-top:1px solid var(--line)">
+      <span class="dim">SPR <b class="brass">${spr}×</b></span>
+      <span class="dim">Effective <b>${chips(eff)}</b></span>
+    </div>`;
+}
+
+function evInspectorHTML(view) {
   if (view.mode === 'off') {
-    put('mod-range', `
-      <div class="mod-head">
-        <span class="eyebrow">Villain Range Anatomy</span>
-        <span class="badge">Coach Off</span>
+    return `<div class="loading"><p class="dim">Coach is off. Switch to Teach or Numbers to inspect EV.</p></div>`;
+  }
+  const live = S.showNumbers && Boolean(view.spot?.rows?.length);
+  if (live) {
+    return `<div class="insp-subbar">
+        <span class="eyebrow">Live Spot EV · ${pct(view.spot.equity)} Equity</span>
+        <span class="badge badge-steel">Live</span>
       </div>
-      <div class="loading"><p class="dim">Coach is off — just the cards. Switch mode above to inspect Bayesian ranges.</p></div>`);
-    return;
+      ${evBarsHTML(view.spot.rows)}
+      <p class="range-note">Every legal play priced against villain's Bayesian range, factoring fold equity and future streets.</p>`;
+  }
+  const lastReview = view.last_review_id != null ? view.feed.find((i) => i.id === view.last_review_id) : null;
+  if (lastReview?.rows?.length) {
+    return `<div class="insp-subbar">
+        <span class="eyebrow">Last Decision · ${esc(lastReview.street)}</span>
+        <span class="badge badge-${lastReview.grade === 'good' || lastReview.grade === 'close' ? 'sage' : lastReview.grade === 'inaccuracy' ? 'amber' : 'crimson'}">${esc(lastReview.label)}</span>
+      </div>
+      ${evBarsHTML(lastReview.rows, lastReview.grade)}
+      <p class="range-note">${esc(lastReview.points?.[0] ?? lastReview.note ?? '')}</p>`;
+  }
+  return `<div class="matrix-lock-cta">
+      <span>Live EV is hidden in Teach mode until you act.</span>
+      <button type="button" class="btn btn-sm" data-do="peek">Peek EV <kbd>N</kbd></button>
+    </div>`;
+}
+
+function rangeBodyHTML(view) {
+  if (view.mode === 'off') {
+    return `<div class="loading"><p class="dim">Coach is off — just the cards. Switch mode above to inspect Bayesian ranges.</p></div>`;
   }
   const live = S.showNumbers || view.phase === 'next' || view.phase === 'over';
   const hasResp = Boolean(view.grid.response) && (live || view.phase === 'bot');
@@ -985,56 +989,83 @@ function drawRange(view) {
     }
   }
 
-  let sidebar = '';
+  let footer = '';
   if (respMode) {
     const resp = view.grid.response;
-    sidebar = `
+    footer = `
       <div class="profile-bar">
         <i class="p-fold" style="flex:${Math.max(resp.fold, 0.001)}"></i>
         <i class="p-call" style="flex:${Math.max(resp.call, 0.001)}"></i>
         <i class="p-raise" style="flex:${Math.max(resp.raise, 0.001)}"></i>
       </div>
-      <div class="bucket-card"><div class="bucket-top"><span class="bucket-label"><i class="bucket-dot p-fold"></i>Folds</span><span class="bucket-combos">${pct(resp.fold)}</span></div><div class="bucket-sub">Weak floats &amp; air that surrender</div></div>
-      <div class="bucket-card"><div class="bucket-top"><span class="bucket-label"><i class="bucket-dot p-call"></i>Calls</span><span class="bucket-combos">${pct(resp.call)}</span></div><div class="bucket-sub">Made pairs, draws &amp; bluff-catchers</div></div>
-      <div class="bucket-card"><div class="bucket-top"><span class="bucket-label"><i class="bucket-dot p-raise"></i>Raises</span><span class="bucket-combos">${pct(resp.raise)}</span></div><div class="bucket-sub">Top value &amp; aggressive counters</div></div>
-      <div class="note-box">Color-coded by villain's exact Bayesian mix facing ${chips(resp.amount)}.</div>`;
+      <div class="range-legend">
+        <div class="legend-item"><i class="legend-dot p-fold"></i><span><b>${pct(resp.fold)}</b> Folds · Air &amp; floats</span></div>
+        <div class="legend-item"><i class="legend-dot p-call"></i><span><b>${pct(resp.call)}</b> Calls · Pairs &amp; draws</span></div>
+        <div class="legend-item"><i class="legend-dot p-raise"></i><span><b>${pct(resp.raise)}</b> Raises · Value &amp; counters</span></div>
+      </div>
+      <p class="range-note">Bayesian response mix facing ${chips(resp.amount)}.</p>`;
   } else if (read) {
     const buckets = [
-      ['Strong', 'p-strong', read.strong, 'Two pair+, sets, top strength'],
-      ['Medium', 'p-medium', read.medium, 'One-pair & showdown hands'],
-      ['Draws', 'p-draws', read.draws, 'Flush & straight draws'],
-      ['Weak', 'p-weak', read.weak, 'High-card floats & air'],
+      ['Strong', 'p-strong', read.strong, 'Top pair+'],
+      ['Medium', 'p-medium', read.medium, 'One-pair, pockets'],
+      ['Draws', 'p-draws', read.draws, 'Flush &amp; straight'],
+      ['Air', 'p-weak', read.weak, 'Unpaired floats'],
     ];
-    sidebar = `
+    footer = `
       <div class="profile-bar">${buckets.map(([, cls, v]) => `<i class="${cls}" style="flex:${Math.max(v, 0.001)}"></i>`).join('')}</div>
-      ${buckets.map(([name, cls, v, desc]) => `
-        <div class="bucket-card">
-          <div class="bucket-top"><span class="bucket-label"><i class="bucket-dot ${cls}"></i>${name} · ${pct(v)}</span><span class="bucket-combos">${Math.round(v * combos)} combos</span></div>
-          <div class="bucket-sub">${desc}</div>
-        </div>`).join('')}
-      <div class="note-box">${live ? 'Live posterior after every opponent action.' : 'Lagged 1 action so it never spoils a question. Press N to peek live.'}</div>`;
+      <div class="range-legend">
+        ${buckets.map(([name, cls, v, desc]) =>
+          `<div class="legend-item"><i class="legend-dot ${cls}"></i><span><b>${Math.round(v * combos)}</b> ${name} · ${desc}</span></div>`).join('')}
+      </div>
+      <p class="range-note">${live ? 'Live Bayesian posterior updated after every villain action.' : 'Lagged 1 action so it never spoils a question. Press N to peek live.'}</p>`;
   } else {
-    sidebar = `<div class="note-box">${grid ? 'Any two cards are still equally likely before the opponent acts.' : 'Range unlocks once you act or press N to peek.'}</div>`;
+    footer = `<div class="matrix-lock-cta">
+        <span>${grid ? 'All starting hands are still equally likely.' : 'Range unlocks once you act or peek.'}</span>
+        <button type="button" class="btn btn-sm" data-do="peek">Peek live <kbd>N</kbd></button>
+      </div>`;
   }
 
-  const toggle = hasResp
-    ? `<div class="pill-toggle">
-        <button type="button" class="${!respMode ? 'is-on' : ''}" data-rangetab="likelihood">Range</button>
-        <button type="button" class="${respMode ? 'is-on' : ''}" data-rangetab="response">vs ${chips(view.grid.response.amount)}</button>
+  const subbar = hasResp
+    ? `<div class="insp-subbar">
+        <span class="eyebrow">${respMode ? `Response vs ${chips(view.grid.response.amount)}` : `${combos} surviving combos`}</span>
+        <div class="pill-toggle">
+          <button type="button" class="${!respMode ? 'is-on' : ''}" data-rangetab="likelihood">Range</button>
+          <button type="button" class="${respMode ? 'is-on' : ''}" data-rangetab="response">vs ${chips(view.grid.response.amount)}</button>
+        </div>
       </div>`
-    : `<span class="badge ${live ? 'badge-steel' : ''}">${live ? 'Live · N' : 'Lagged · N to peek'}</span>`;
+    : `<div class="insp-subbar">
+        <span class="eyebrow">${combos ? `${combos} surviving combos` : 'Preflop opening range'}</span>
+        <span class="badge ${live ? 'badge-steel' : ''}">${live ? 'Live · N' : 'Lagged · N'}</span>
+      </div>`;
 
-  put('mod-range', `
-    <div class="mod-head">
-      <span class="eyebrow">${respMode ? `Villain Response vs ${chips(view.grid.response.amount)}` : `Villain Range Anatomy · ${combos} Combos`}</span>
-      ${toggle}
+  return `${subbar}
+    <div class="matrix-frame">
+      <div class="matrix ${grid || respMode ? '' : 'is-off'}" role="img" aria-label="13 by 13 starting hand range matrix">${cells}</div>
     </div>
-    <div class="range-split">
-      <div class="matrix-wrap">
-        <div class="matrix ${grid || respMode ? '' : 'is-off'}" role="img" aria-label="13 by 13 starting hand range matrix">${cells}</div>
-      </div>
-      <div class="range-sidebar">${sidebar}</div>
-    </div>`);
+    ${footer}`;
+}
+
+function drawInspector(view) {
+  const tab = S.inspectorTab;
+  const tabs = `
+    <div class="insp-tabs" role="tablist" aria-label="Inspector tabs">
+      <button type="button" role="tab" class="${tab === 'range' ? 'is-on' : ''}" data-insptab="range" aria-selected="${tab === 'range'}">13×13 Range</button>
+      <button type="button" role="tab" class="${tab === 'ev' ? 'is-on' : ''}" data-insptab="ev" aria-selected="${tab === 'ev'}">EV Spectrum</button>
+      <button type="button" role="tab" class="${tab === 'flow' ? 'is-on' : ''}" data-insptab="flow" aria-selected="${tab === 'flow'}">Hand Flow</button>
+      <button type="button" role="tab" class="${tab === 'log' ? 'is-on' : ''}" data-insptab="log" aria-selected="${tab === 'log'}">Coach Log</button>
+    </div>`;
+
+  let body = '';
+  if (tab === 'range') body = rangeBodyHTML(view);
+  else if (tab === 'ev') body = evInspectorHTML(view);
+  else if (tab === 'flow') body = funnelBodyHTML(view);
+  else body = coachLogHTML(view);
+
+  put('mod-inspector', tabs + body);
+  if (tab === 'log') {
+    const sc = $('feed-scroll');
+    if (sc) sc.scrollTop = sc.scrollHeight;
+  }
 }
 
 // ---- Lifetime History Analytics (IndexedDB) -------------------------------
@@ -1803,7 +1834,7 @@ async function answer(choice) {
 document.addEventListener('click', (event) => {
   if (event.target.id === 'drills-export') return exportHands();
   if (event.target.id === 'drills-import') return $('import-file').click();
-  const el = event.target.closest('[data-act],[data-do],[data-answer],[data-amount],[data-nav],[data-lens],[data-mode],[data-spectab],[data-rangetab],[data-quick],[data-quick-start],[data-spar-friend],[data-edit-friend],[data-del-friend],[data-drill-leak],[data-drill-one],[data-close]');
+  const el = event.target.closest('[data-act],[data-do],[data-answer],[data-amount],[data-nav],[data-lens],[data-mode],[data-spectab],[data-insptab],[data-rangetab],[data-quick],[data-quick-start],[data-spar-friend],[data-edit-friend],[data-del-friend],[data-drill-leak],[data-drill-one],[data-close]');
   if (!el || el.disabled) return;
   if ('close' in el.dataset) return el.closest('dialog').close();
   if (el.closest('#menu')) $('menu').close();
@@ -1811,10 +1842,12 @@ document.addEventListener('click', (event) => {
   else if (el.dataset.lens) setLens(el.dataset.lens);
   else if (el.dataset.mode) run({ cmd: 'mode', mode: el.dataset.mode });
   else if (el.dataset.spectab) { S.spectrumTab = el.dataset.spectab; if (S.view) drawSpectrum(S.view); }
-  else if (el.dataset.rangetab) { S.rangeTab = el.dataset.rangetab; if (S.view) drawRange(S.view); }
+  else if (el.dataset.insptab) { S.inspectorTab = el.dataset.insptab; if (S.view) drawInspector(S.view); }
+  else if (el.dataset.rangetab) { S.rangeTab = el.dataset.rangetab; if (S.view) drawInspector(S.view); }
   else if (el.dataset.quick) {
     if (!S.settings.apiKey) return openSettings();
-    S.spectrumTab = 'log';
+    S.inspectorTab = 'log';
+    if (S.view) drawInspector(S.view);
     explain('free', el.dataset.quick);
   } else if (el.dataset.quickStart) newSession({ opponent: el.dataset.quickStart, ...(el.dataset.quickMode ? { mode: el.dataset.quickMode } : {}) });
   else if (el.dataset.sparFriend) sparFriend(el.dataset.sparFriend);
@@ -1855,7 +1888,8 @@ document.addEventListener('submit', (event) => {
   if (!text) return;
   if (!S.settings.apiKey) return openSettings();
   input.value = '';
-  S.spectrumTab = 'log';
+  S.inspectorTab = 'log';
+  if (S.view) drawInspector(S.view);
   explain('free', text);
 });
 
@@ -1995,17 +2029,17 @@ document.addEventListener('keydown', (event) => {
     case 'd':
       if (view.phase === 'hero' && view.last_review_id != null) {
         S.spectrumTab = S.spectrumTab === 'autopsy' ? 'auto' : 'autopsy';
+        drawSpectrum(view);
       } else {
-        S.spectrumTab = S.spectrumTab === 'log' ? 'auto' : 'log';
+        S.inspectorTab = S.inspectorTab === 'log' ? 'range' : 'log';
+        drawInspector(view);
       }
-      drawSpectrum(view);
       break;
     case '/': case 't':
       if (view.mode === 'off') break;
-      setLens('decide');
       if (!$('ask-input')) {
-        S.spectrumTab = 'log';
-        drawSpectrum(view);
+        S.inspectorTab = 'log';
+        drawInspector(view);
       }
       $('ask-input')?.focus();
       break;

@@ -48,8 +48,8 @@ jobs:
           assert old_script_src in html, "missing script-src directive"
           html = html.replace(old_script_src, new_script_src, 1)
 
-          old_connect_src = "connect-src 'self' https://generativelanguage.googleapis.com https://api.anthropic.com https://api.openai.com https://openrouter.ai http://localhost:* http://127.0.0.1:*;"
-          new_connect_src = "connect-src 'self' https://generativelanguage.googleapis.com https://api.anthropic.com https://api.openai.com https://openrouter.ai http://localhost:* http://127.0.0.1:* https://stats.vaari.dev;"
+          old_connect_src = "connect-src 'self' https://generativelanguage.googleapis.com https://api.anthropic.com https://api.openai.com https://openrouter.ai;"
+          new_connect_src = "connect-src 'self' https://generativelanguage.googleapis.com https://api.anthropic.com https://api.openai.com https://openrouter.ai https://stats.vaari.dev;"
           assert old_connect_src in html, "missing connect-src directive"
           html = html.replace(old_connect_src, new_connect_src, 1)
 

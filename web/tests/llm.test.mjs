@@ -4,7 +4,6 @@ import {
   PROVIDERS,
   activeCoach,
   askLLM,
-  cleanBaseUrl,
   fetchModels,
   loadStoredSettings,
   normalizeSettings,
@@ -21,19 +20,15 @@ function makeStorage(initial = {}, { failRemove = false } = {}) {
       if (failRemove) throw new Error('blocked');
       map.delete(k);
     },
-    dump: () => Object.fromEntries(map),
   };
 }
 
-function sseResponse(chunks, { status = 200, onCancel } = {}) {
+function sseResponse(chunks, { status = 200 } = {}) {
   const encoder = new TextEncoder();
   const body = new ReadableStream({
     start(controller) {
       for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
       controller.close();
-    },
-    cancel() {
-      onCancel?.();
     },
   });
   return new Response(body, { status, headers: { 'content-type': 'text/event-stream' } });
@@ -53,21 +48,17 @@ const SLOTS = {
   legacyKeySlot: 'poker.apiKey',
 };
 
-test('pre-PR-#13 empty apiKey does NOT silently enable rememberKey', () => {
+test('pre-PR-#13 empty apiKey does NOT silently enable rememberKey; non-empty migrates cleanly', () => {
   const local = makeStorage({
     'poker.settings': JSON.stringify({ fourColour: true, fast: false, apiKey: '', model: '' }),
   });
-  const session = makeStorage();
-  const loaded = loadStoredSettings({ local, session, ...SLOTS });
+  const loaded = loadStoredSettings({ local, session: makeStorage(), ...SLOTS });
   assert.equal(loaded.rememberKey, false);
   assert.equal(loaded.provider, 'gemini');
   assert.equal(loaded.providers.anthropic.key, '');
-  // Legacy empty apiKey field is stripped from poker.settings without writing poker.apiKeys.
   assert.equal('apiKey' in JSON.parse(local.getItem('poker.settings')), false);
   assert.equal(local.getItem('poker.apiKeys'), null);
-  assert.equal(session.getItem('poker.apiKeys'), null);
 
-  // Pre-PR-#13 non-empty apiKey preserves rememberKey = true and moves key to poker.apiKeys.
   const localLegacy = makeStorage({
     'poker.settings': JSON.stringify({ fourColour: true, fast: false, apiKey: 'sk-ant-old', model: 'claude-sonnet-4-6' }),
   });
@@ -80,18 +71,16 @@ test('pre-PR-#13 empty apiKey does NOT silently enable rememberKey', () => {
   assert.deepEqual(JSON.parse(localLegacy.getItem('poker.apiKeys')), { anthropic: 'sk-ant-old' });
 });
 
-test('PR #13 separate poker.apiKey + custom model migrates cleanly without dropping model', () => {
+test('PR #13 separate poker.apiKey + custom model migrates without dropping model', () => {
   const local = makeStorage({
     'poker.settings': JSON.stringify({ fourColour: false, fast: true, model: 'claude-sonnet-4-6' }),
   });
-  const session = makeStorage({ 'poker.apiKey': 'sk-ant-sess' });
-  const loaded = loadStoredSettings({ local, session, ...SLOTS });
+  const loaded = loadStoredSettings({ local, session: makeStorage({ 'poker.apiKey': 'sk-ant-sess' }), ...SLOTS });
   assert.equal(loaded.provider, 'anthropic');
   assert.equal(loaded.rememberKey, false);
   assert.equal(loaded.providers.anthropic.key, 'sk-ant-sess');
   assert.equal(loaded.providers.anthropic.model, 'claude-sonnet-4-6');
 
-  // Local persisted PR #13 key preserves rememberKey = true.
   const local2 = makeStorage({
     'poker.settings': JSON.stringify({ model: 'claude-haiku-4-5' }),
     'poker.apiKey': 'sk-ant-pers',
@@ -114,38 +103,23 @@ test('saveStoredKeys isolates sessionStorage vs localStorage and strips keys fro
 
   assert.equal(stripProviderKeys(providers).gemini.key, undefined);
 
-  // Default: sessionStorage only.
   let res = saveStoredKeys(providers, false, { local, session, ...SLOTS });
   assert.deepEqual(res, { ok: true, action: 'save' });
   assert.equal(local.getItem('poker.apiKeys'), null);
   assert.equal(local.getItem('poker.apiKey'), null);
   assert.deepEqual(JSON.parse(session.getItem('poker.apiKeys')), { gemini: 'AIza-1', openai: 'sk-1' });
 
-  // Remember = true moves keys to localStorage and clears sessionStorage.
   res = saveStoredKeys(providers, true, { local, session, ...SLOTS });
   assert.deepEqual(res, { ok: true, action: 'save' });
   assert.equal(session.getItem('poker.apiKeys'), null);
   assert.deepEqual(JSON.parse(local.getItem('poker.apiKeys')), { gemini: 'AIza-1', openai: 'sk-1' });
 
-  // Clearing other store failure is surfaced accurately.
   const brokenLocal = makeStorage({ 'poker.apiKeys': '{"gemini":"AIza-1"}' }, { failRemove: true });
   const res2 = saveStoredKeys(providers, false, { local: brokenLocal, session, ...SLOTS });
   assert.deepEqual(res2, { ok: false, action: 'clear_other' });
 });
 
-test('cleanBaseUrl enforces https or loopback http and rejects credentials, query, and hash', () => {
-  assert.equal(cleanBaseUrl('https://api.example.com/v1/'), 'https://api.example.com/v1');
-  assert.equal(cleanBaseUrl('http://localhost:11434/v1/'), 'http://localhost:11434/v1');
-  assert.equal(cleanBaseUrl('http://127.0.0.1:1234/v1'), 'http://127.0.0.1:1234/v1');
-  assert.equal(cleanBaseUrl('http://api.example.com/v1'), '');
-  assert.equal(cleanBaseUrl('http://192.168.1.5:11434/v1'), '');
-  assert.equal(cleanBaseUrl('https://user:pass@api.example.com/v1'), '');
-  assert.equal(cleanBaseUrl('https://api.example.com/v1?foo=bar'), '');
-  assert.equal(cleanBaseUrl('https://api.example.com/v1#frag'), '');
-  assert.equal(cleanBaseUrl('javascript:alert(1)'), '');
-});
-
-test('activeCoach handles trailing slashes and unconfigured custom endpoints', () => {
+test('activeCoach handles trailing slashes and unknown/removed providers', () => {
   const s = normalizeSettings({
     provider: 'openrouter',
     providers: { openrouter: { key: 'sk-or', model: 'google/' } },
@@ -158,12 +132,9 @@ test('activeCoach handles trailing slashes and unconfigured custom endpoints', (
   });
   assert.equal(activeCoach(sSlash).shortModel, PROVIDERS.openrouter.short);
 
-  const customBad = normalizeSettings({
-    provider: 'custom',
-    providers: { custom: { key: '', model: '', baseUrl: 'http://remote.invalid/v1' } },
-  });
-  assert.equal(customBad.providers.custom.baseUrl, PROVIDERS.custom.defaultBaseUrl);
-  assert.equal(activeCoach(customBad).configured, false);
+  const removed = normalizeSettings({ provider: 'custom' });
+  assert.equal(removed.provider, 'gemini');
+  assert.equal(activeCoach(removed).configured, false);
 });
 
 test('askLLM sets Gemini 2.5 thinkingConfig, strips thoughts, and unwraps array errors', async () => {
@@ -212,9 +183,7 @@ test('askLLM gates Anthropic effort to supported models and cancels SSE reader o
 
   await withMockFetch(async (_url, opts) => {
     bodies.push(JSON.parse(opts.body));
-    return sseResponse([
-      'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Fold."}}\n\n',
-    ]);
+    return sseResponse(['data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Fold."}}\n\n']);
   }, async () => {
     await askLLM({ provider: 'anthropic', key: 'sk-ant', model: 'claude-opus-5-5', system: 'S', messages: [] }, () => {});
     await askLLM({ provider: 'anthropic', key: 'sk-ant', model: 'claude-haiku-4-5', system: 'S', messages: [] }, () => {});
@@ -233,9 +202,7 @@ test('askLLM gates Anthropic effort to supported models and cancels SSE reader o
           controller.enqueue(encoder.encode('data: {"type":"error","error":{"message":"overloaded"}}\n\n'));
         }
       },
-      cancel() {
-        cancelled = true;
-      },
+      cancel() { cancelled = true; },
     });
     return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
   }, async () => {
@@ -247,7 +214,7 @@ test('askLLM gates Anthropic effort to supported models and cancels SSE reader o
   });
 });
 
-test('askLLM sets OpenAI/OpenRouter token limits, omits HTTP-Referer, and handles refusals/errors', async () => {
+test('askLLM handles OpenAI reasoning_effort, refusals, finish_reason, and OpenRouter CRLF/JSON', async () => {
   const seen = [];
   await withMockFetch(async (url, opts) => {
     seen.push({ url, headers: opts.headers, body: JSON.parse(opts.body) });
@@ -257,10 +224,16 @@ test('askLLM sets OpenAI/OpenRouter token limits, omits HTTP-Referer, and handle
     if (seen.length === 2) {
       return sseResponse(['data: {"choices":[{"delta":{"refusal":"Cannot assist"}}]}\n\ndata: [DONE]\n\n']);
     }
-    return new Response(JSON.stringify({ error: { message: 'Provider overloaded' } }), {
-      status: 200,
-      headers: { 'content-type': 'application/json' },
-    });
+    if (seen.length === 3) {
+      return new Response(JSON.stringify({ error: { message: 'Provider overloaded' } }), {
+        status: 200,
+        headers: { 'content-type': 'Application/JSON; charset=utf-8' },
+      });
+    }
+    return sseResponse([
+      ': OPENROUTER PROCESSING\r\n\r\n',
+      'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\r\n',
+    ]);
   }, async () => {
     const out = await askLLM({ provider: 'openai', key: 'sk-oai', model: 'o4-mini', system: 'S', messages: [] }, () => {});
     assert.equal(out, 'Bet half pot.');
@@ -281,57 +254,11 @@ test('askLLM sets OpenAI/OpenRouter token limits, omits HTTP-Referer, and handle
     );
     assert.equal(seen[2].headers['HTTP-Referer'], undefined);
     assert.equal(seen[2].body.max_tokens, 1024);
-  });
 
-  // Empty reply with finish_reason: length surfaces diagnostic reason; non-string content doesn't crash.
-  await withMockFetch(async () => sseResponse([
-    ': OPENROUTER PROCESSING\r\n',
-    'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\r\n',
-  ]), async () => {
     await assert.rejects(
-      askLLM({ provider: 'openai', key: 'sk-oai', model: 'o4-mini', system: 'S', messages: [] }, () => {}),
-      /OpenAI stopped without text \(length\)/,
+      askLLM({ provider: 'openrouter', key: 'sk-or', model: 'google/gemini-2.5-flash', system: 'S', messages: [] }, () => {}),
+      /OpenRouter stopped without text \(length\)/,
     );
-  });
-});
-
-test('askLLM handles Custom auth headers, uppercase Application/JSON, CRLF SSE, and trailing data', async () => {
-  const seen = [];
-  await withMockFetch(async (url, opts) => {
-    seen.push({ url, headers: opts.headers });
-    if (seen.length === 1) {
-      return new Response(JSON.stringify({ choices: [{ message: { content: 'Check back.' } }] }), {
-        status: 200,
-        headers: { 'content-type': 'Application/JSON; charset=utf-8' },
-      });
-    }
-    return sseResponse([
-      ': heartbeat\r\n\r\n',
-      'data: {"choices":[{"delta":{"content":"Raise "}}]}\r\n\r\n',
-      'data: {"choices":[{"delta":{"content":"to 3x."}}]}',
-    ]);
-  }, async () => {
-    const jsonReply = await askLLM({
-      provider: 'custom',
-      key: '',
-      baseUrl: 'http://localhost:11434/v1/',
-      model: 'llama3.2',
-      system: 'S',
-      messages: [],
-    }, () => {});
-    assert.equal(jsonReply, 'Check back.');
-    assert.equal(seen[0].headers.authorization, undefined);
-
-    const sseReply = await askLLM({
-      provider: 'custom',
-      key: 'local-secret',
-      baseUrl: 'http://localhost:11434/v1',
-      model: 'llama3.2',
-      system: 'S',
-      messages: [],
-    }, () => {});
-    assert.equal(sseReply, 'Raise to 3x.');
-    assert.equal(seen[1].headers.authorization, 'Bearer local-secret');
   });
 });
 
@@ -356,7 +283,7 @@ test('askLLM honors external AbortSignal cancellation', async () => {
   });
 });
 
-test('fetchModels covers Gemini, OpenAI, Anthropic, OpenRouter cancellation, and Custom Ollama/malformed responses', async () => {
+test('fetchModels covers Gemini, OpenAI, Anthropic, and OpenRouter cancellation', async () => {
   await withMockFetch(async () => new Response(JSON.stringify({
     models: [
       { name: 'models/gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', supportedGenerationMethods: ['generateContent'] },
@@ -392,23 +319,5 @@ test('fetchModels covers Gemini, OpenAI, Anthropic, OpenRouter cancellation, and
       /OpenRouter rejected the API key \(401\): Invalid key/,
     );
     assert.equal(modelsBodyCancelled, true);
-  });
-
-  await withMockFetch(async () => new Response(JSON.stringify({
-    models: [null, { name: 'qwen2.5:7b' }, 'llama3.2', { id: 42 }],
-  }), { status: 200 }), async () => {
-    const models = await fetchModels({ provider: 'custom', key: '', baseUrl: 'http://localhost:11434/v1' });
-    assert.deepEqual(models, [
-      { id: '42', label: '42' },
-      { id: 'llama3.2', label: 'llama3.2' },
-      { id: 'qwen2.5:7b', label: 'qwen2.5:7b' },
-    ]);
-  });
-
-  await withMockFetch(async () => new Response('<html>404</html>', { status: 200 }), async () => {
-    await assert.rejects(
-      fetchModels({ provider: 'custom', key: '', baseUrl: 'http://localhost:11434/v1' }),
-      /did not return valid JSON/,
-    );
   });
 });
